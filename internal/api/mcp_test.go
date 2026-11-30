@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/giantswarm/mcp-toolkit/brand"
+	brandmcpgo "github.com/giantswarm/mcp-toolkit/brand/mcpgo"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -115,7 +115,7 @@ func TestMCPServerAdvertisesGiantSwarmIcon(t *testing.T) {
 		Result mcp.InitializeResult `json:"result"`
 	}
 	require.NoError(t, json.Unmarshal(out, &parsed), string(out))
-	assert.Equal(t, []mcp.Icon{brand.GiantSwarmIcon()}, parsed.Result.ServerInfo.Icons)
+	assert.Equal(t, []mcp.Icon{brandmcpgo.GiantSwarmIcon()}, parsed.Result.ServerInfo.Icons)
 }
 
 func TestToolErrorNamesTheMissingGrant(t *testing.T) {

@@ -9,8 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/giantswarm/mcp-toolkit/brand"
-	"github.com/giantswarm/mcp-toolkit/tooldesc"
+	brandmcpgo "github.com/giantswarm/mcp-toolkit/brand/mcpgo"
+	tooldescmcpgo "github.com/giantswarm/mcp-toolkit/tooldesc/mcpgo"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpotel "github.com/mark3labs/mcp-go/otel"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -106,11 +106,11 @@ func NewMCPServer(svc *catalog.Service, version string) *mcpserver.MCPServer {
 		mcpotel.WithServerTracingPropagator(otel.Tracer(tracerName), propagation.NewCompositeTextMapPropagator()),
 		mcpserver.WithToolCapabilities(false),
 		mcpserver.WithInstructions("The Agent Platform's skills: the configured skill sources, the skills they hold, and the pins agents mount them by. Private repositories are yours to list and pin only when you can read them on GitHub."),
-		brand.WithGiantSwarmIcon(),
+		brandmcpgo.WithGiantSwarmIcon(),
 	)
 
 	s.AddTool(mcp.NewTool(ToolListSkillSources,
-		tooldesc.Describe("List the configured skill sources, each with the commit its ref resolves to.",
+		tooldescmcpgo.Describe("List the configured skill sources, each with the commit its ref resolves to.",
 			"Per source: url, ref (empty: the default branch), path scanned, readOnly, commit (cached up to the cache TTL); error when it cannot be read. Private sources you cannot read are left out, counted in partial, withheld and grantRequired.app."),
 		readOnly(),
 	), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -122,7 +122,7 @@ func NewMCPServer(svc *catalog.Service, version string) *mcpserver.MCPServer {
 	})
 
 	s.AddTool(mcp.NewTool(ToolListSkills,
-		tooldesc.Describe("List the skills of the configured skill sources, with each source's commit.",
+		tooldescmcpgo.Describe("List the skills of the configured skill sources, with each source's commit.",
 			"Per repository: the ref read, the commit it resolved to, the path scanned, readOnly, error, stale; per skill its SKILL.md name, description, repository-relative path and tags; per plugin its name, path and format (agent-plugins: root plugin.json, select its skills by name; claude-code: .claude-plugin/plugin.json, loaded whole). Cached up to the cache TTL; refresh re-reads a listing older than 10 seconds. Private sources you cannot read are left out, counted in partial, withheld and grantRequired.app."),
 		readOnly(),
 		mcp.WithString("source", mcp.Description("Only this repository, any https://github.com/<owner>/<repo>; a configured one keeps its ref and path. Default: every source")),
@@ -136,7 +136,7 @@ func NewMCPServer(svc *catalog.Service, version string) *mcpserver.MCPServer {
 	})
 
 	s.AddTool(mcp.NewTool(ToolResolveSkills,
-		tooldesc.Describe("Pin skills and plugins: a git ref to its commit, an OCI tag to its digest.",
+		tooldescmcpgo.Describe("Pin skills and plugins: a git ref to its commit, an OCI tag to its digest.",
 			"Returns the items with git.commit set and git.ref dropped, or oci.ref by digest; a git plugin also gets claudeFormat. No ref: the ref of the source holding the path. The first refused item fails the call, named skills[i] or plugins[i]: a repository you cannot read, a missing path or commit, a non-Claude plugin asking claudeFormat."),
 		readOnly(),
 		mcp.WithArray("skills", mcp.Description("Skills: {name, path, git: {url, ref | commit}} or {name, oci: {ref}}"), mcp.Items(itemSchema)),
@@ -155,7 +155,7 @@ func NewMCPServer(svc *catalog.Service, version string) *mcpserver.MCPServer {
 	})
 
 	s.AddTool(mcp.NewTool(ToolGetSkill,
-		tooldesc.Describe("Read one skill of the catalogue at a commit: its SKILL.md and its files.",
+		tooldescmcpgo.Describe("Read one skill of the catalogue at a commit: its SKILL.md and its files.",
 			"Returns name, description, tags, instructions (the body below the frontmatter) and files (path, size, sha; SKILL.md first, at most 200, filesTruncated past that). A file below a nested SKILL.md belongs to that skill. Only a full commit id, only below a configured source, and a private repository only for a caller who can read it."),
 		readOnly(),
 		mcp.WithString("url", mcp.Required(), mcp.Description("https://github.com/<owner>/<repo>, a configured source")),
@@ -170,7 +170,7 @@ func NewMCPServer(svc *catalog.Service, version string) *mcpserver.MCPServer {
 	})
 
 	s.AddTool(mcp.NewTool(ToolGetSkillFile,
-		tooldesc.Describe("Read one file of a skill at a commit.",
+		tooldescmcpgo.Describe("Read one file of a skill at a commit.",
 			"Returns path, size, sha, binary, truncated, and content for a text file of at most 512 KiB. The file must be one get_skill lists; the same checks as get_skill apply."),
 		readOnly(),
 		mcp.WithString("url", mcp.Required(), mcp.Description("https://github.com/<owner>/<repo>, a configured source")),
