@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/giantswarm/mcp-toolkit/httpx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -113,31 +114,68 @@ func TestShutdownClosesOpenMCPStreams(t *testing.T) {
 	}
 }
 
-// A request with a foreign Origin is refused before anything reads it; one
-// without, as muster sends, and one from the server's own origin pass.
-func TestMCPRefusesForeignOrigins(t *testing.T) {
-	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+// A browser request from a foreign origin is refused; one without browser
+// headers, as muster sends, one from the server's own origin and one from a
+// trusted origin pass. A proxy's Host is admitted once listed.
+func TestMCPOriginPolicy(t *testing.T) {
+	svc := catalog.New(catalogtest.Lister{}, &catalogtest.Pinner{})
+	srv, err := New(Config{Addr: "127.0.0.1:0", Origins: httpx.OriginPolicy{
+		AllowedHosts:   []string{"skills.example.com"},
+		TrustedOrigins: []string{"https://portal.example.com"},
+	}}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test"), quiet())
+	require.NoError(t, err)
 	for name, tc := range map[string]struct {
-		allowed, origin string
-		want            int
+		host, origin string
+		want         int
 	}{
-		"no origin":            {"https://skills.example.com", "", http.StatusOK},
-		"own origin":           {"https://skills.example.com", "https://skills.example.com", http.StatusOK},
-		"foreign origin":       {"https://skills.example.com", "https://evil.example", http.StatusForbidden},
-		"null origin":          {"https://skills.example.com", "null", http.StatusForbidden},
-		"none allowed":         {"", "http://localhost:8080", http.StatusForbidden},
-		"none allowed, no hdr": {"", "", http.StatusOK},
+		"no origin":       {"skills.example.com", "", http.StatusOK},
+		"own origin":      {"skills.example.com", "https://skills.example.com", http.StatusOK},
+		"trusted origin":  {"skills.example.com", "https://portal.example.com", http.StatusOK},
+		"foreign origin":  {"skills.example.com", "https://evil.example", http.StatusForbidden},
+		"unlisted host":   {"evil.example", "", http.StatusForbidden},
+		"listed, no port": {"skills.example.com:443", "", http.StatusOK},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+			body := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}`
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/mcp", strings.NewReader(body))
+			r.Host = tc.host
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("Accept", "application/json, text/event-stream")
 			if tc.origin != "" {
 				r.Header.Set("Origin", tc.origin)
 			}
 			w := httptest.NewRecorder()
-			checkOrigin(tc.allowed, ok).ServeHTTP(w, r)
-			assert.Equal(t, tc.want, w.Code)
+			srv.Handler().ServeHTTP(w, r)
+			assert.Equal(t, tc.want, w.Code, w.Body.String())
 		})
 	}
-	assert.Equal(t, "https://skills.example.com:8443", origin("https://skills.example.com:8443/mcp"))
-	assert.Empty(t, origin("not a url"))
+	require.Error(t, func() error {
+		_, err := New(Config{Origins: httpx.OriginPolicy{TrustedOrigins: []string{"portal.example.com"}}}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test"), quiet())
+		return err
+	}(), "a trusted origin without a scheme is refused")
+}
+
+// The MCP endpoint is stateless: an initialize hands out no session, so any
+// replica answers the next request.
+func TestMCPIsStateless(t *testing.T) {
+	svc := catalog.New(catalogtest.Lister{}, &catalogtest.Pinner{})
+	srv, err := New(Config{Addr: "127.0.0.1:0"}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test"), quiet())
+	require.NoError(t, err)
+	body := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}`
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/mcp", strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Accept", "application/json, text/event-stream")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, r)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Empty(t, w.Header().Get("Mcp-Session-Id"))
+
+	list := `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`
+	r = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/mcp", strings.NewReader(list))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Accept", "application/json, text/event-stream")
+	w = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, r)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "list_skills", "a request without a session is answered")
 }

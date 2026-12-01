@@ -3,185 +3,119 @@ package server
 import (
 	"context"
 	"crypto/subtle"
-	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 
-	oauth "github.com/giantswarm/mcp-oauth"
 	"github.com/giantswarm/mcp-oauth/handler"
+	"github.com/giantswarm/mcp-oauth/oauthconfig"
 	"github.com/giantswarm/mcp-oauth/providers"
-	"github.com/giantswarm/mcp-oauth/providers/dex"
 	"github.com/giantswarm/mcp-oauth/providers/oidc"
 	"github.com/giantswarm/mcp-oauth/security"
-	"github.com/giantswarm/mcp-oauth/storage/memory"
+	oauthserver "github.com/giantswarm/mcp-oauth/server"
 
+	"github.com/giantswarm/skill-manager/internal/api"
 	"github.com/giantswarm/skill-manager/internal/identity"
 )
 
 // OAuthConfig makes skill-manager an OAuth 2.1 resource server (mcp-oauth)
-// in front of the MCP endpoint and the REST API, as agent-manager is. The
-// platform's identity provider is the authority: on the Agent Platform,
-// muster forwards the session's IdP id_token byte-identical (MCPServer
-// auth.forwardToken), and agent-manager and the portal forward the person's
-// id_token; it is validated here against the IdP's JWKS when its audience is
-// one of TrustedAudiences (the platform's OAuth client). The caller's
-// identity then travels with the request (identity package).
+// in front of the MCP endpoint and the REST API. The OpenID Provider people
+// sign in with is the authority: on the Agent Platform, muster forwards the
+// session's ID token byte-identical (MCPServer auth.forwardToken), and
+// agent-manager and the portal forward the person's ID token; it is
+// validated against the provider's JWKS as a trusted issuer
+// (OAUTH_TRUSTED_ISSUERS). The caller's identity then travels with the
+// request (identity package).
 type OAuthConfig struct {
-	// BaseURL is the public URL of this server: the OAuth issuer identifier
-	// of its own authorization-server metadata (https, or http on loopback).
-	BaseURL string
-
-	// The platform's Dex.
-	DexIssuerURL    string
-	DexClientID     string
-	DexClientSecret string
-	// DexCAFile is a PEM CA bundle for an IdP with a private certificate;
-	// verifies discovery, token and JWKS calls. Empty: system trust.
-	DexCAFile string
-
-	// TrustedAudiences are the OAuth client ids whose IdP id_tokens are
-	// accepted as bearers (SSO token forwarding): the platform client, and
-	// the audiences the MCPServer requires — what the kube-apiserver trusts,
-	// which every token muster forwards carries by construction (the chart
-	// unions both). A portal session's id_token names the portal's own
-	// client, not the platform client. Empty: only tokens this server issued
-	// itself.
-	TrustedAudiences []string
-	// AllowPrivateIPJWKSHosts lists the hosts, other than the issuer's own,
-	// whose JWKS may resolve to RFC 1918 and RFC 4193 addresses: a jwks_uri
-	// the IdP's discovery document puts on another host. The issuer host needs
-	// no entry. Loopback, link-local and metadata addresses stay refused.
-	AllowPrivateIPJWKSHosts []string
-	// AllowPublicClientRegistration lets MCP clients register over DCR
-	// without a token (labs only).
-	AllowPublicClientRegistration bool
+	// Settings is mcp-oauth's configuration, read from the OAUTH_* variables
+	// by oauthconfig.SettingsFromEnv.
+	Settings oauthconfig.Settings
 	// ServiceToken, when set, is a bearer the REST API admits as the
 	// platform's own service caller (identity.ContextWithService): agent-
 	// manager's migrate, which has no caller. Compared in constant time.
 	ServiceToken string
 }
 
-// Validate checks required fields.
-func (c OAuthConfig) Validate() error {
-	if c.BaseURL == "" {
-		return fmt.Errorf("oauth: base URL is required")
-	}
-	if err := validateHTTPS(c.BaseURL); err != nil {
-		return err
-	}
-	if c.DexIssuerURL == "" || c.DexClientID == "" || c.DexClientSecret == "" {
-		return fmt.Errorf("oauth: dex issuer URL, client ID and client secret are required")
-	}
-	for _, a := range c.TrustedAudiences {
-		if strings.TrimSpace(a) == "" {
-			return fmt.Errorf("oauth: trusted audiences must not be empty strings")
-		}
-	}
-	return nil
-}
-
 type oauthRuntime struct {
-	server  *oauth.Server
-	handler *handler.Handler
-	store   *memory.Store
-	cfg     OAuthConfig
-	mcpPath string
-	log     *slog.Logger
+	server       *oauthserver.Server
+	handler      *handler.Handler
+	cleanup      func(context.Context) error
+	serviceToken string
+	mcpPath      string
+	log          *slog.Logger
 }
 
 func newOAuth(cfg OAuthConfig, mcpPath string, log *slog.Logger) (*oauthRuntime, error) {
-	if err := cfg.Validate(); err != nil {
-		return nil, err
+	settings := cfg.Settings
+	if settings.Server == nil {
+		return nil, errors.New("oauth: no server settings")
 	}
-	rootCAs, err := loadRootCAs(cfg.DexCAFile)
+	serverConfig := *settings.Server
+	serverConfig.ResourceMetadataByPath = protectedResources(&serverConfig, mcpPath)
+	settings.Server = &serverConfig
+	settings.Logger = log
+	if settings.Dex != nil {
+		dexConfig := *settings.Dex
+		dexConfig.Logger = log
+		settings.Dex = &dexConfig
+	}
+	runtime, cleanup, err := oauthconfig.Setup(settings, oauthserver.WithAuditor(security.NewAuditor(log, true)))
 	if err != nil {
 		return nil, fmt.Errorf("oauth: %w", err)
 	}
-	provider, err := newProvider(cfg, rootCAs, log)
-	if err != nil {
-		return nil, err
-	}
-	store := memory.New()
-	srv, err := oauth.NewServer(provider, store, store, store, serverConfig(cfg, rootCAs), log,
-		oauth.WithAuditor(security.NewAuditor(log, true)))
-	if err != nil {
-		return nil, fmt.Errorf("oauth: server: %w", err)
-	}
-	log.Info("OAuth resource server enabled", "issuer", cfg.BaseURL,
-		"trustedAudiences", cfg.TrustedAudiences)
-	return &oauthRuntime{server: srv, handler: handler.New(srv, log), store: store, cfg: cfg, mcpPath: mcpPath, log: log}, nil
+	log.Info("OAuth resource server enabled", "issuer", serverConfig.Issuer,
+		"authorizationServer", !serverConfig.DisableAuthorizationServer,
+		"trustedAudiences", serverConfig.TrustedAudiences, "trustedIssuers", len(settings.TrustedIssuers))
+	return &oauthRuntime{server: runtime.Server, handler: runtime.Handler, cleanup: cleanup,
+		serviceToken: cfg.ServiceToken, mcpPath: mcpPath, log: log}, nil
 }
 
-// serverConfig is the mcp-oauth server configuration for cfg: this server's
-// own issuer, the audiences it trusts as forwarded bearers and the CA bundle
-// for the issuer's JWKS.
-func serverConfig(cfg OAuthConfig, rootCAs *x509.CertPool) *oauth.ServerConfig {
-	return &oauth.ServerConfig{
-		EnableClientIDMetadataDocuments: true,
-		Issuer:                          cfg.BaseURL,
-		AllowRefreshTokenRotation:       true,
-		AllowPublicClientRegistration:   cfg.AllowPublicClientRegistration,
-		MaxClientsPerIP:                 10,
-		TrustedAudiences:                cfg.TrustedAudiences,
-		AllowPrivateIPJWKSHosts:         cfg.AllowPrivateIPJWKSHosts,
-		JWKSRootCAs:                     rootCAs,
+// protectedResources adds the REST API and the MCP endpoint to the protected
+// resources the configuration names. A path the configuration already
+// describes keeps its entry; an added one advertises the main resource's
+// authorization servers, as OAUTH_ADDITIONAL_RESOURCES entries do.
+func protectedResources(configuration *oauthserver.Config, mcpPath string) map[string]oauthserver.ProtectedResourceConfig {
+	resources := maps.Clone(configuration.ResourceMetadataByPath)
+	if resources == nil {
+		resources = map[string]oauthserver.ProtectedResourceConfig{}
 	}
-}
-
-func newProvider(cfg OAuthConfig, rootCAs *x509.CertPool, log *slog.Logger) (providers.Provider, error) {
-	p, err := dex.NewProvider(&dex.Config{
-		IssuerURL:    cfg.DexIssuerURL,
-		ClientID:     cfg.DexClientID,
-		ClientSecret: cfg.DexClientSecret,
-		RedirectURL:  strings.TrimSuffix(cfg.BaseURL, "/") + "/oauth/callback",
-		RootCAs:      rootCAs,
-		Logger:       log,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("oauth: dex provider: %w", err)
+	// Metadata lookup ignores a trailing slash, so "/mcp/" describes "/mcp".
+	described := func(path string) (oauthserver.ProtectedResourceConfig, bool) {
+		for key, resource := range resources {
+			if strings.TrimRight(key, "/") == strings.TrimRight(path, "/") {
+				return resource, true
+			}
+		}
+		return oauthserver.ProtectedResourceConfig{}, false
 	}
-	return p, nil
-}
-
-// loadRootCAs is the system pool plus the PEM bundle at caFile; (nil, nil)
-// without a file, selecting the system trust everywhere the pool is used.
-func loadRootCAs(caFile string) (*x509.CertPool, error) {
-	if caFile == "" {
-		return nil, nil
+	var advertised []string
+	if main, err := url.Parse(configuration.GetResourceIdentifier()); err == nil {
+		resource, _ := described(main.EscapedPath())
+		advertised = resource.AuthorizationServers
 	}
-	pem, err := os.ReadFile(caFile) // #nosec G304 -- operator-provided path
-	if err != nil {
-		return nil, fmt.Errorf("read CA file %s: %w", caFile, err)
+	for _, path := range []string{api.Prefix, mcpPath} {
+		if path == "" || path == "/" {
+			continue
+		}
+		if _, ok := described(path); !ok {
+			resources[path] = oauthserver.ProtectedResourceConfig{AuthorizationServers: advertised}
+		}
 	}
-	pool, err := x509.SystemCertPool()
-	if err != nil {
-		pool = x509.NewCertPool()
-	}
-	if !pool.AppendCertsFromPEM(pem) {
-		return nil, fmt.Errorf("no CA certificate in %s", caFile)
-	}
-	return pool, nil
+	return resources
 }
 
 func (o *oauthRuntime) register(mux *http.ServeMux) {
-	o.handler.RegisterAuthorizationServerMetadataRoutes(mux)
-	o.handler.RegisterProtectedResourceMetadataRoutes(mux, o.mcpPath)
-	mux.HandleFunc("/oauth/authorize", o.handler.ServeAuthorization)
-	mux.HandleFunc("/oauth/token", o.handler.ServeToken)
-	mux.HandleFunc("/oauth/callback", o.handler.ServeCallback)
-	mux.HandleFunc("/oauth/register", o.handler.ServeClientRegistration)
-	mux.HandleFunc("/oauth/revoke", o.handler.ServeTokenRevocation)
-	mux.HandleFunc("/oauth/introspect", o.handler.ServeTokenIntrospection)
+	o.handler.RegisterOAuthRoutes(mux, handler.OAuthRoutesOptions{MCPPath: o.mcpPath, IncludeMetadata: true})
 }
 
 // protect requires a valid bearer token (mcp-oauth ValidateToken: this
-// server's own access tokens, or a forwarded IdP id_token whose audience is
-// trusted) and then attaches the caller to the request.
+// server's own access tokens, or a forwarded ID token of a trusted issuer)
+// and then attaches the caller to the request.
 func (o *oauthRuntime) protect(next http.Handler) http.Handler {
 	return o.handler.ValidateToken(o.attachIdentity(next))
 }
@@ -192,8 +126,8 @@ func (o *oauthRuntime) protect(next http.Handler) http.Handler {
 func (o *oauthRuntime) protectREST(next http.Handler) http.Handler {
 	plain := o.protect(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if o.cfg.ServiceToken != "" && r.Method == http.MethodPost && r.URL.Path == "/v1/resolve" &&
-			subtle.ConstantTimeCompare([]byte(bearerToken(r)), []byte(o.cfg.ServiceToken)) == 1 {
+		if o.serviceToken != "" && r.Method == http.MethodPost && r.URL.Path == "/v1/resolve" &&
+			subtle.ConstantTimeCompare([]byte(bearerToken(r)), []byte(o.serviceToken)) == 1 {
 			ctx := identity.ContextWith(identity.ContextWithService(r.Context()), &identity.Identity{Subject: "service", Source: identity.SourceService})
 			next.ServeHTTP(w, r.WithContext(ctx))
 			return
@@ -203,25 +137,24 @@ func (o *oauthRuntime) protectREST(next http.Handler) http.Handler {
 }
 
 // attachIdentity translates the validated mcp-oauth user into the request's
-// identity. mcp-oauth also admits an IdP JWT whose audience is not trusted,
-// through the IdP's userinfo endpoint (Dex answers for any token it signed);
-// such a bearer is refused here, as agent-manager refuses it: only a
-// trusted forwarded token or this server's own is a caller.
+// identity, with the person's ID token: a forwarded one is the bearer
+// itself, one this server issued has the provider's ID token stored next to
+// it. A bearer that yields no ID token is refused: every caller is a person
+// the provider signed in.
 func (o *oauthRuntime) attachIdentity(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		info, ok := handler.UserInfoFromContext(ctx)
 		if !ok || info == nil {
-			// ValidateToken admits nothing without user info; defensive.
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
 		id := &identity.Identity{Subject: info.ID, Email: info.Email, Name: info.Name, Groups: info.Groups, Source: identity.SourceOAuth}
-		if info.IsSSO() {
+		if info.TokenSource == providers.TokenSourceSSO || info.TokenSource == providers.TokenSourceTrustedIssuer {
 			id.Source = identity.SourceSSO
 		}
-		idToken := o.idToken(ctx, r, info)
-		if idToken == "" {
+		idToken, err := handler.ProviderIDTokenFromContext(ctx)
+		if err != nil || idToken == "" {
 			o.refuse(w, r, id)
 			return
 		}
@@ -230,19 +163,16 @@ func (o *oauthRuntime) attachIdentity(next http.Handler) http.Handler {
 				id.Delegated = true
 			}
 		}
-		o.log.Debug("authenticated request", "caller", id.String(), "source", id.Source, "path", r.URL.Path)
+		o.log.DebugContext(ctx, "authenticated request", slog.Any("user", info), "source", id.Source, "path", r.URL.Path)
 		next.ServeHTTP(w, r.WithContext(identity.ContextWithToken(identity.ContextWith(ctx, id), idToken)))
 	})
 }
 
-// refuse answers 401 for a caller mcp-oauth authenticated whose bearer is
-// neither a trusted forwarded IdP token nor one of this server's own tokens
-// with an IdP id_token stored next to it. An id_token for an untrusted
-// audience never gets here; mcp-oauth refuses it and logs its aud next to the
-// trusted audiences.
+// refuse answers 401 for a caller mcp-oauth authenticated whose bearer yields
+// no provider ID token.
 func (o *oauthRuntime) refuse(w http.ResponseWriter, r *http.Request, id *identity.Identity) {
-	const reason = "the bearer is neither an ID token of a trusted audience nor a token this server issued"
-	o.log.Warn("request refused: "+reason, "caller", id.String(), "source", id.Source, "path", r.URL.Path)
+	const reason = "the bearer is neither an ID token of a trusted issuer nor a token this server issued"
+	o.log.Warn("request refused: "+reason, "source", id.Source, "path", r.URL.Path)
 	w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token", error_description="`+reason+`"`)
 	writeError(w, http.StatusUnauthorized, "unauthorized: "+reason)
 }
@@ -258,51 +188,9 @@ func bearerToken(r *http.Request) string {
 	return strings.TrimSpace(token)
 }
 
-// idToken is the caller's IdP token: a forwarded id_token is the bearer
-// itself; for a token this server issued, the provider's id_token is looked
-// up in the store. "" for any other bearer mcp-oauth admitted.
-func (o *oauthRuntime) idToken(ctx context.Context, r *http.Request, info *providers.UserInfo) string {
-	bearer := bearerToken(r)
-	if bearer == "" {
-		return ""
-	}
-	if info.IsSSO() {
-		return bearer
-	}
-	tok, err := o.store.GetToken(ctx, bearer)
-	if err != nil || tok == nil {
-		return ""
-	}
-	// mcp-oauth keeps the provider's id_token as the oauth2 token extra.
-	idToken, _ := tok.Extra("id_token").(string)
-	return idToken
-}
-
 func (o *oauthRuntime) shutdown(ctx context.Context) {
-	// Shutdown stops the stores it was given.
-	if err := o.server.Shutdown(ctx); err != nil {
+	if err := o.cleanup(ctx); err != nil {
 		o.log.Warn("oauth server shutdown", "error", err)
-	}
-}
-
-// validateHTTPS enforces OAuth 2.1's HTTPS requirement, allowing plain HTTP
-// only for loopback development.
-func validateHTTPS(baseURL string) error {
-	u, err := url.Parse(baseURL)
-	if err != nil {
-		return fmt.Errorf("oauth: invalid base URL: %w", err)
-	}
-	switch u.Scheme {
-	case "https":
-		return nil
-	case "http":
-		host := u.Hostname()
-		if host == "localhost" || host == "127.0.0.1" || host == "::1" {
-			return nil
-		}
-		return fmt.Errorf("oauth: base URL must use https (http is allowed for loopback only): %s", baseURL)
-	default:
-		return fmt.Errorf("oauth: base URL scheme must be http or https: %s", baseURL)
 	}
 }
 

@@ -213,27 +213,28 @@ func resolveTestHosts(t *testing.T, ip net.IP, hosts ...string) {
 
 func (p *privateIdP) idToken(t *testing.T, aud []string) string {
 	t.Helper()
+	return p.idTokenWith(t, aud, nil)
+}
+
+// idTokenWith mints an ID token for aud with the claims of extra added.
+func (p *privateIdP) idTokenWith(t *testing.T, aud []string, extra map[string]any) string {
+	t.Helper()
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: p.key},
 		(&jose.SignerOptions{}).WithHeader("kid", privateTestKID).WithType("JWT"))
 	require.NoError(t, err)
 	claims := jwt.Claims{Issuer: p.issuer, Subject: "sub-admin", Audience: jwt.Audience(aud),
 		Expiry: jwt.NewNumericDate(time.Now().Add(30 * time.Minute)), IssuedAt: jwt.NewNumericDate(time.Now().Add(-time.Minute))}
-	extra := map[string]any{"email": "admin@lab.local", "email_verified": true, "name": "Lab Admin", "groups": []string{"platform-admins"}}
-	tok, err := jwt.Signed(signer).Claims(claims).Claims(extra).Serialize()
+	profile := map[string]any{"email": "admin@lab.local", "email_verified": true, "name": "Lab Admin", "groups": []string{"platform-admins"}}
+	tok, err := jwt.Signed(signer).Claims(claims).Claims(profile).Claims(extra).Serialize()
 	require.NoError(t, err)
 	return tok
 }
 
-func (p *privateIdP) config(jwksHosts ...string) OAuthConfig {
-	return OAuthConfig{
-		BaseURL:                 "http://localhost:8080",
-		DexIssuerURL:            p.issuer,
-		DexClientID:             "agent-platform",
-		DexClientSecret:         "lab-only",
-		DexCAFile:               p.caFile,
-		TrustedAudiences:        []string{"agent-platform"},
-		AllowPrivateIPJWKSHosts: jwksHosts,
-	}
+func (p *privateIdP) config(t *testing.T, jwksHosts ...string) OAuthConfig {
+	t.Helper()
+	environment := dexEnvironment(p.issuer, p.caFile)
+	environment["OAUTH_ALLOW_PRIVATE_IP_JWKS_HOSTS"] = strings.Join(jwksHosts, ",")
+	return OAuthConfig{Settings: oauthSettings(t, environment)}
 }
 
 // callThroughChain sends one REST request with bearer through the production
@@ -269,14 +270,14 @@ func callThroughChain(t *testing.T, cfg OAuthConfig, bearer string) (int, string
 func TestForwardedTokenThroughTheProductionChain(t *testing.T) {
 	idp := newPrivateIdP(t, "")
 
-	code, caller := callThroughChain(t, idp.config(), idp.idToken(t, []string{"agent-platform"}))
+	code, caller := callThroughChain(t, idp.config(t), idp.idToken(t, []string{"agent-platform"}))
 	require.Equal(t, http.StatusNoContent, code)
 	require.Equal(t, "admin@lab.local", caller)
 
-	code, _ = callThroughChain(t, idp.config(), idp.idToken(t, []string{"someone-else"}))
+	code, _ = callThroughChain(t, idp.config(t), idp.idToken(t, []string{"someone-else"}))
 	require.Equal(t, http.StatusUnauthorized, code, "an untrusted audience is refused")
 
-	code, _ = callThroughChain(t, idp.config(), "")
+	code, _ = callThroughChain(t, idp.config(t), "")
 	require.Equal(t, http.StatusUnauthorized, code, "no token, no API")
 }
 
@@ -287,10 +288,10 @@ func TestJWKSOnAnotherPrivateHost(t *testing.T) {
 	idp := newPrivateIdP(t, privateKeysHost)
 	token := idp.idToken(t, []string{"agent-platform"})
 
-	code, _ := callThroughChain(t, idp.config(), token)
+	code, _ := callThroughChain(t, idp.config(t), token)
 	require.Equal(t, http.StatusUnauthorized, code, "an unlisted private JWKS host is refused")
 
-	code, caller := callThroughChain(t, idp.config(privateKeysHost), token)
+	code, caller := callThroughChain(t, idp.config(t, privateKeysHost), token)
 	require.Equal(t, http.StatusNoContent, code)
 	require.Equal(t, "admin@lab.local", caller)
 }

@@ -1,0 +1,67 @@
+# The optional HTTPRoute, and the ServiceMonitor's tenant label.
+#
+# Run with: make helm-test (helm unittest helm/skill-manager)
+suite: httproute and servicemonitor
+templates:
+  - templates/httproute.yaml
+  - templates/servicemonitor.yaml
+release:
+  name: skill-manager
+  namespace: agent-platform
+tests:
+  - it: renders no HTTPRoute by default
+    template: templates/httproute.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: routes the service through the given gateway
+    template: templates/httproute.yaml
+    set:
+      httpRoute:
+        enabled: true
+        parentRefs: [{name: gateway, namespace: envoy-gateway-system}]
+        hostnames: [skills.example.com]
+    asserts:
+      - equal:
+          path: spec.hostnames
+          value: [skills.example.com]
+      - equal:
+          path: spec.rules[0].backendRefs[0]
+          value: {name: skill-manager, port: 8080}
+
+  - it: needs parentRefs
+    template: templates/httproute.yaml
+    set:
+      httpRoute:
+        enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: httpRoute.parentRefs is required when httpRoute.enabled is true
+
+  - it: labels the ServiceMonitor with the giantswarm tenant by default
+    template: templates/servicemonitor.yaml
+    set:
+      observability:
+        metrics:
+          enabled: true
+      serviceMonitor:
+        enabled: true
+    asserts:
+      - equal:
+          path: metadata.labels["observability.giantswarm.io/tenant"]
+          value: giantswarm
+
+  - it: refuses a ServiceMonitor without a tenant
+    template: templates/servicemonitor.yaml
+    set:
+      observability:
+        metrics:
+          enabled: true
+      serviceMonitor:
+        enabled: true
+        labels:
+          observability.giantswarm.io/tenant: null
+    asserts:
+      - failedTemplate:
+          errorMessage: serviceMonitor.labels[observability.giantswarm.io/tenant] must be set

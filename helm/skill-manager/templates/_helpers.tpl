@@ -70,8 +70,9 @@ The platform identity contract (global.identity), an empty dict when absent.
 {{- end }}
 
 {{/*
-Existing Secret with the Dex client secret: oauth.existingSecret, else the
-platform's global.identity.existingSecret, else the chart-rendered one.
+Existing Secret with the Dex client secret of the deprecated keys:
+oauth.existingSecret, else the platform's global.identity.existingSecret,
+else the chart-rendered one.
 */}}
 {{- define "skill-manager.oauthSecretName" -}}
 {{- $g := include "skill-manager.globalIdentity" . | fromJson -}}
@@ -79,70 +80,109 @@ platform's global.identity.existingSecret, else the chart-rendered one.
 {{- end }}
 
 {{/*
-Whether the chart renders its own OAuth Secret (no existing one named).
+Whether the chart renders its own OAuth Secret: the authorization server on,
+no authorizationServer.upstream.client.secretKeyRef, no existing Secret named.
 */}}
 {{- define "skill-manager.oauthRendersSecret" -}}
 {{- $g := include "skill-manager.globalIdentity" . | fromJson -}}
-{{- if and .Values.oauth.enabled (not .Values.oauth.existingSecret) (not (dig "existingSecret" "" $g)) }}true{{ end }}
+{{- $o := .Values.oauth -}}
+{{- if and $o.enabled $o.authorizationServer.enabled (not $o.authorizationServer.upstream.client.secretKeyRef.name) (not $o.existingSecret) (not (dig "existingSecret" "" $g)) }}true{{ end }}
 {{- end }}
 
 {{/*
-OAuth base URL: oauth.baseURL, else https://<fullname>.<global.domain>.
+The OAuth settings the Deployment renders, as JSON. Each comes from the
+shared layout (oauth.resourceServer, oauth.authorizationServer), else from
+the deprecated key it replaces, else from global.identity:
+  issuer          authorizationServer.issuer, baseURL, https://<fullname>.<global.domain>
+  upstreamIssuer  authorizationServer.upstream.issuer, dex.issuerURL, global.identity.issuerUrl
+  clientID        authorizationServer.upstream.client.id, dex.clientID, global.identity.clientId
+  clientSecret    authorizationServer.upstream.client.secretKeyRef, existingSecret,
+                  global.identity.existingSecret, the chart-rendered Secret
+  upstreamCA      authorizationServer.upstream.certificateAuthority.secretKeyRef,
+                  dex.caSecret, global.identity.ca
+  trustedIssuers  resourceServer.trustedIssuers, else one entry for Dex
+                  (openIDProvider), accepting its ID tokens for the union, in
+                  this order and without duplicates, of the deprecated
+                  trustedAudiences (else clientID) and
+                  muster.mcpServer.auth.requiredAudiences: every token muster
+                  forwards carries those by construction, so a portal
+                  session's ID token is accepted too
+A CA is a mount: {volume, secret or configMap, key, dir}; caFile is dir/key.
 */}}
-{{- define "skill-manager.oauthBaseURL" -}}
+{{- define "skill-manager.oauth" -}}
+{{- $o := .Values.oauth -}}
+{{- $as := $o.authorizationServer -}}
+{{- $up := $as.upstream -}}
+{{- $rs := $o.resourceServer -}}
+{{- $g := include "skill-manager.globalIdentity" . | fromJson -}}
 {{- $domain := dig "domain" "" (.Values.global | default dict) -}}
 {{- $derived := "" -}}
 {{- if $domain }}{{ $derived = printf "https://%s.%s" (include "skill-manager.fullname" .) $domain }}{{ end -}}
-{{- required "oauth.baseURL is required when oauth.enabled (or set global.domain)" (.Values.oauth.baseURL | default $derived) }}
-{{- end }}
-
-{{/*
-Dex issuer / client id with the global.identity fallbacks.
-*/}}
-{{- define "skill-manager.oauthDexIssuerURL" -}}
-{{- $g := include "skill-manager.globalIdentity" . | fromJson -}}
-{{- required "oauth.dex.issuerURL (or global.identity.issuerUrl) is required when oauth.enabled" (.Values.oauth.dex.issuerURL | default (dig "issuerUrl" "" $g)) }}
-{{- end }}
-
-{{- define "skill-manager.oauthDexClientID" -}}
-{{- $g := include "skill-manager.globalIdentity" . | fromJson -}}
-{{- required "oauth.dex.clientID (or global.identity.clientId) is required when oauth.enabled" (.Values.oauth.dex.clientID | default (dig "clientId" "" $g)) }}
-{{- end }}
-
-{{/*
-CA Secret of a private-certificate Dex: oauth.dex.caSecret, else
-global.identity.ca. Name empty means system trust.
-*/}}
-{{- define "skill-manager.oauthDexCASecretName" -}}
-{{- $g := include "skill-manager.globalIdentity" . | fromJson -}}
-{{- .Values.oauth.dex.caSecret.name | default (dig "ca" "secretName" "" $g) }}
-{{- end }}
-
-{{- define "skill-manager.oauthDexCASecretKey" -}}
-{{- $g := include "skill-manager.globalIdentity" . | fromJson -}}
-{{- if .Values.oauth.dex.caSecret.name }}{{ .Values.oauth.dex.caSecret.key | default "ca.crt" }}{{ else }}{{ dig "ca" "key" "" $g | default .Values.oauth.dex.caSecret.key | default "ca.crt" }}{{ end }}
-{{- end }}
-
-{{/*
-Trusted audiences, comma-separated: the OAuth client ids whose Dex id_tokens
-this server accepts as bearer tokens. The union, in this order and without
-duplicates, of
-  - oauth.trustedAudiences, else the platform client (global.identity.clientId)
-    -- the client MCP clients and the muster CLI log in with;
-  - muster.mcpServer.auth.requiredAudiences -- every token muster forwards to
-    this server carries them by construction (muster requests them at login)
-    and they are the audiences the kube-apiserver trusts, so a portal
-    session's token, which carries them but not the platform client, is
-    accepted too.
-*/}}
-{{- define "skill-manager.oauthTrustedAudiences" -}}
-{{- $g := include "skill-manager.globalIdentity" . | fromJson -}}
-{{- $base := .Values.oauth.trustedAudiences | default (list (dig "clientId" "" $g)) -}}
-{{- $auds := list -}}
-{{- range concat $base (.Values.muster.mcpServer.auth.requiredAudiences | default list) -}}
-{{- if and . (not (has . $auds)) }}{{ $auds = append $auds . }}{{ end -}}
+{{- $r := dict "authorizationServer" $as.enabled "mounts" list -}}
+{{- $_ := set $r "issuer" (required "oauth.authorizationServer.issuer is required when oauth.enabled (or set global.domain)" ($as.issuer | default $o.baseURL | default $derived)) -}}
+{{- $upstreamIssuer := $up.issuer | default $o.dex.issuerURL | default (dig "issuerUrl" "" $g) -}}
+{{- $clientID := $up.client.id | default $o.dex.clientID | default (dig "clientId" "" $g) -}}
+{{- $_ = set $r "upstreamIssuer" $upstreamIssuer -}}
+{{- $_ = set $r "clientID" $clientID -}}
+{{- if $up.client.secretKeyRef.name -}}
+{{- $_ = set $r "clientSecret" (dict "name" $up.client.secretKeyRef.name "key" (required "oauth.authorizationServer.upstream.client.secretKeyRef.key is required with its name" $up.client.secretKeyRef.key)) -}}
+{{- else -}}
+{{- $_ = set $r "clientSecret" (dict "name" (include "skill-manager.oauthSecretName" .) "key" "dex-client-secret") -}}
 {{- end -}}
-{{- join "," $auds -}}
+{{- $ca := dict -}}
+{{- if $up.certificateAuthority.secretKeyRef.name -}}
+{{- $ca = dict "secret" $up.certificateAuthority.secretKeyRef.name "key" ($up.certificateAuthority.secretKeyRef.key | default "ca.crt") -}}
+{{- else if $o.dex.caSecret.name -}}
+{{- $ca = dict "secret" $o.dex.caSecret.name "key" ($o.dex.caSecret.key | default "ca.crt") -}}
+{{- else if dig "ca" "secretName" "" $g -}}
+{{- $ca = dict "secret" (dig "ca" "secretName" "" $g) "key" (dig "ca" "key" "" $g | default $o.dex.caSecret.key | default "ca.crt") -}}
+{{- end -}}
+{{- if $ca.secret -}}
+{{- $_ = set $ca "volume" "idp-ca" -}}
+{{- $_ = set $ca "dir" "/etc/skill-manager/idp-ca" -}}
+{{- $_ = set $r "upstreamCA" $ca -}}
+{{- $_ = set $r "mounts" (append $r.mounts $ca) -}}
+{{- end -}}
+{{- $issuers := list -}}
+{{- range $i, $entry := $rs.trustedIssuers -}}
+{{- $out := omit $entry "certificateAuthority" -}}
+{{- with $entry.certificateAuthority -}}
+{{- $ca := dict "volume" (printf "trusted-issuer-ca-%d" $i) "dir" (printf "/etc/skill-manager/trusted-issuer-ca/%d" $i) -}}
+{{- if .secretKeyRef -}}
+{{- $_ := set $ca "secret" (required (printf "oauth.resourceServer.trustedIssuers[%d].certificateAuthority.secretKeyRef.name is required" $i) .secretKeyRef.name) -}}
+{{- $_ = set $ca "key" (.secretKeyRef.key | default "ca.crt") -}}
+{{- else -}}
+{{- $_ := set $ca "configMap" (required (printf "oauth.resourceServer.trustedIssuers[%d].certificateAuthority needs secretKeyRef or configMapKeyRef" $i) (dig "configMapKeyRef" "name" "" .)) -}}
+{{- $_ = set $ca "key" (dig "configMapKeyRef" "key" "" . | default "ca.crt") -}}
+{{- end -}}
+{{- $_ := set $out "caFile" (printf "%s/%s" $ca.dir $ca.key) -}}
+{{- $_ = set $r "mounts" (append $r.mounts $ca) -}}
+{{- end -}}
+{{- $issuers = append $issuers $out -}}
+{{- end -}}
+{{- if not $issuers -}}
+{{- $audiences := list -}}
+{{- range concat ($o.trustedAudiences | default (list $clientID)) (.Values.muster.mcpServer.auth.requiredAudiences | default list) -}}
+{{- if and . (not (has . $audiences)) }}{{ $audiences = append $audiences . }}{{ end -}}
+{{- end -}}
+{{- if and $audiences $upstreamIssuer -}}
+{{- /* Dex serves its JWKS at <issuer>/keys and signs ID tokens without a typ header. mcp-oauth does not imply the issuer host for private JWKS addresses on a trusted issuer, so it is listed. */ -}}
+{{- $entry := dict "issuer" $upstreamIssuer "jwksURI" (printf "%s/keys" (trimSuffix "/" $upstreamIssuer)) "audiences" $audiences "openIDProvider" true "acceptedTypHeaders" (list "" "JWT") -}}
+{{- $_ := set $entry "allowPrivateIPJWKSHosts" (concat (list (urlParse $upstreamIssuer).hostname) $o.sso.allowPrivateIPJWKSHosts | uniq) -}}
+{{- with $r.upstreamCA }}{{ $_ = set $entry "caFile" (printf "%s/%s" .dir .key) }}{{ end -}}
+{{- $issuers = list $entry -}}
+{{- end -}}
+{{- end -}}
+{{- if not $as.enabled -}}
+{{- if not $issuers -}}
+{{- fail "oauth.authorizationServer.enabled false accepts only trusted issuer tokens: set oauth.resourceServer.trustedIssuers, or the upstream issuer and client ID it is derived from" -}}
+{{- end -}}
+{{- if not $rs.authorizationServers -}}
+{{- fail "oauth.authorizationServer.enabled false needs oauth.resourceServer.authorizationServers: MCP clients discover the authorization server from the protected resource metadata (RFC 9728), and this server then runs none" -}}
+{{- end -}}
+{{- end -}}
+{{- $_ = set $r "trustedIssuers" $issuers -}}
+{{- toJson $r -}}
 {{- end }}
 
 {{/*
@@ -179,7 +219,7 @@ networkPolicy.allowInternet does not reach an in-cluster Dex on its own port.
 {{- define "skill-manager.dexEgress" -}}
 {{- if .Values.oauth.enabled -}}
 {{- $g := include "skill-manager.globalIdentity" . | fromJson -}}
-{{- with (.Values.oauth.dex.issuerURL | default (dig "issuerUrl" "" $g)) -}}
+{{- with (.Values.oauth.authorizationServer.upstream.issuer | default .Values.oauth.dex.issuerURL | default (dig "issuerUrl" "" $g)) -}}
 {{- $url := urlParse . -}}
 {{- $hostPort := splitList ":" $url.host -}}
 {{- $port := ternary (last $hostPort) "" (gt (len $hostPort) 1) -}}

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -137,4 +138,24 @@ func newGitHubExchange(configuration GitHubExchangeConfig, client *http.Client) 
 		return result.AccessToken, nil
 	}
 	return catalog.GitHubGrant{App: app, Token: token}
+}
+
+// loadRootCAs is the system pool plus the PEM bundle at caFile; (nil, nil)
+// without a file, selecting the system trust everywhere the pool is used.
+func loadRootCAs(caFile string) (*x509.CertPool, error) {
+	if caFile == "" {
+		return nil, nil
+	}
+	pem, err := os.ReadFile(caFile) // #nosec G304 -- operator-provided path
+	if err != nil {
+		return nil, fmt.Errorf("read CA file %s: %w", caFile, err)
+	}
+	pool, err := x509.SystemCertPool()
+	if err != nil {
+		pool = x509.NewCertPool()
+	}
+	if !pool.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("no CA certificate in %s", caFile)
+	}
+	return pool, nil
 }
