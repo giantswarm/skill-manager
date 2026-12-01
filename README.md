@@ -10,4 +10,5 @@ Owns the Agent Platform's skill sources: lists their skills and pins skills and 
 - Tools: [docs/tools.md](docs/tools.md)
 - REST API: [docs/api.md](docs/api.md)
 - Configuration: the chart's [values](helm/skill-manager/values.yaml) — `sources`, `github`, `cacheTTL`, `oauth`, `muster.mcpServer`, `serviceToken`.
+- Upgrading: see [UPGRADE.md](UPGRADE.md) for what each release asks of an operator.
 - OAuth: mcp-oauth's `OAUTH_*` variables (`oauthconfig.SettingsFromEnv`), rendered from `oauth.resourceServer` and `oauth.authorizationServer`. The MCP endpoint is stateless; `MCP_ALLOWED_HOSTS` and `MCP_ALLOWED_ORIGINS` (`mcp.allowedHosts`, `mcp.allowedOrigins`) admit a proxy's host and browser origins.
