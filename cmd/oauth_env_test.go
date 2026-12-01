@@ -123,3 +123,23 @@ func dexEnvironment(t *testing.T) {
 		t.Setenv(name, value)
 	}
 }
+
+// The environment the chart renders with oauth.authorizationServer.enabled
+// false loads: no provider, no Dex client, only the trusted issuer.
+func TestLoadOAuthSettingsResourceServerOnly(t *testing.T) {
+	clearOAuthEnvironment(t)
+	for name, value := range map[string]string{
+		"OAUTH_ISSUER":                      "https://sm.example.com",
+		"OAUTH_ENABLE_AUTHORIZATION_SERVER": "false",
+		"OAUTH_AUTHORIZATION_SERVERS":       "https://dex.example.com",
+		"OAUTH_TRUSTED_ISSUERS":             `[{"issuer":"https://dex.example.com","jwksURI":"https://dex.example.com/keys","audiences":["agent-platform"],"openIDProvider":true}]`,
+	} {
+		t.Setenv(name, value)
+	}
+	settings, err := loadOAuthSettings(&serveOptions{}, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	assert.True(t, settings.Server.DisableAuthorizationServer)
+	assert.Nil(t, settings.Dex)
+	require.Len(t, settings.TrustedIssuers, 1)
+	assert.True(t, settings.TrustedIssuers[0].OpenIDProvider)
+}

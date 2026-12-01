@@ -321,3 +321,66 @@ func newLocalhostTLSServer(t *testing.T, handler http.Handler) *httptest.Server 
 func localhostURL(srv *httptest.Server) string {
 	return strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)
 }
+
+// With the authorization server off the server starts without a Dex client,
+// validates a forwarded Dex ID token as a trusted issuer's, advertises Dex in
+// its protected resource metadata and serves no authorization server
+// endpoint.
+func TestResourceServerOnlyValidatesForwardedDexToken(t *testing.T) {
+	idp := newPrivateIdP(t, "")
+	environment := map[string]string{
+		"OAUTH_ISSUER":                      "https://skills.example.com",
+		"OAUTH_ENABLE_AUTHORIZATION_SERVER": "false",
+		"OAUTH_AUTHORIZATION_SERVERS":       idp.issuer,
+		"OAUTH_TRUSTED_ISSUERS": `[{"issuer":"` + idp.issuer + `","jwksURI":"` + idp.issuer + `/keys","audiences":["agent-platform"],` +
+			`"acceptedTypHeaders":["","JWT"],"openIDProvider":true,"allowPrivateIPJWKSHosts":["` + privateIssuerHost + `"],"caFile":"` + idp.caFile + `"}]`,
+		"OAUTH_PROVIDER":                            "",
+		"OAUTH_DEX_ISSUER_URL":                      "",
+		"OAUTH_DEX_CLIENT_ID":                       "",
+		"OAUTH_DEX_CLIENT_SECRET":                   "",
+		"OAUTH_ENABLE_CLIENT_ID_METADATA_DOCUMENTS": "",
+	}
+	cfg := OAuthConfig{Settings: oauthSettings(t, environment)}
+	require.Nil(t, cfg.Settings.Dex, "no Dex client")
+	svc := catalog.New(catalogtest.Lister{}, &catalogtest.Pinner{})
+	srv, err := New(Config{Addr: "127.0.0.1:0", OAuth: &cfg}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test"), quiet())
+	require.NoError(t, err)
+	t.Cleanup(func() { srv.oauth.shutdown(context.WithoutCancel(t.Context())) })
+	require.True(t, srv.oauth.server.Config.DisableAuthorizationServer)
+
+	call := func(path, bearer string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+	rec := call("/v1/sources", idp.idToken(t, []string{"agent-platform"}))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, http.StatusUnauthorized, call("/v1/sources", idp.idToken(t, []string{"portal-client"})).Code, "an untrusted audience is refused")
+	assert.Equal(t, http.StatusUnauthorized, call("/v1/sources", "").Code)
+
+	for _, path := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource/v1"} {
+		rec := call(path, "")
+		assert.Equal(t, http.StatusOK, rec.Code, path)
+		assert.Contains(t, rec.Body.String(), `"authorization_servers":["`+idp.issuer+`"]`, path)
+	}
+	for _, path := range []string{"/.well-known/oauth-authorization-server", "/oauth/authorize", "/oauth/token", "/oauth/register", "/oauth/callback", "/oauth/introspect"} {
+		assert.Equal(t, http.StatusNotFound, call(path, "").Code, path)
+	}
+}
+
+// The authorization server, when on, serves no token introspection.
+func TestIntrospectionIsOff(t *testing.T) {
+	idp := newPrivateIdP(t, "")
+	cfg := idp.config(t)
+	svc := catalog.New(catalogtest.Lister{}, &catalogtest.Pinner{})
+	srv, err := New(Config{Addr: "127.0.0.1:0", OAuth: &cfg}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test"), quiet())
+	require.NoError(t, err)
+	t.Cleanup(func() { srv.oauth.shutdown(context.WithoutCancel(t.Context())) })
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/oauth/introspect", nil))
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
