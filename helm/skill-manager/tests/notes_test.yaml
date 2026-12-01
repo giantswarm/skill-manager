@@ -1,0 +1,46 @@
+# The install notes: the trusted issuers, and each deprecated value set with
+# its replacement.
+#
+# Run with: make helm-test (helm unittest helm/skill-manager)
+suite: notes
+templates:
+  - templates/NOTES.txt
+release:
+  name: skill-manager
+  namespace: agent-platform
+tests:
+  - it: names each deprecated value set and its replacement
+    set:
+      oauth:
+        enabled: true
+        baseURL: https://skills.example.com
+        dex:
+          issuerURL: https://dex.example.com
+          clientID: skill-manager
+        existingSecret: skill-manager-oauth
+        sso:
+          allowPrivateIPs: true
+    asserts:
+      - matchRegexRaw:
+          pattern: "oauth.baseURL: use oauth.authorizationServer.issuer"
+      - matchRegexRaw:
+          pattern: "oauth.dex.issuerURL: use oauth.authorizationServer.upstream.issuer"
+      - matchRegexRaw:
+          pattern: "oauth.sso.allowPrivateIPs: use nothing: it has no effect"
+      - matchRegexRaw:
+          pattern: "https://dex.example.com for skill-manager"
+
+  - it: names no deprecated value on the shared layout
+    set:
+      oauth:
+        enabled: true
+        authorizationServer:
+          issuer: https://skills.example.com
+          upstream:
+            issuer: https://dex.example.com
+            client:
+              id: skill-manager
+              secretKeyRef: {name: skill-manager-dex}
+    asserts:
+      - notMatchRegexRaw:
+          pattern: Deprecated values

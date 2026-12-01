@@ -3,8 +3,12 @@ skill-manager is running.
   MCP : http://{{ include "skill-manager.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}{{ .Values.mcp.path }}
   REST: http://{{ include "skill-manager.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}/v1
 {{- if .Values.oauth.enabled }}
+{{- $oauth := include "skill-manager.oauth" . | fromJson }}
 
-Every call needs a Dex token whose audience is one of {{ include "skill-manager.oauthTrustedAudiences" . | quote }}.
+Every call needs a bearer token from {{ if $oauth.authorizationServer }}this server ({{ $oauth.issuer }}) or {{ end }}a trusted issuer:
+{{- range $oauth.trustedIssuers }}
+  {{ .issuer }} for {{ join ", " .audiences }}
+{{- end }}
 {{- else }}
 
 WARNING: oauth.enabled is off: the API admits everyone, and no caller can read a private repository.
@@ -20,4 +24,26 @@ The NetworkPolicy admits the release namespace{{ with .Values.networkPolicy.ingr
 {{- if gt (int .Values.replicaCount) 1 }}
 
 With {{ .Values.replicaCount }} replicas, tokens this server issues itself live in one replica's memory; forwarded Dex tokens work on every replica.
+{{- end }}
+{{- $o := .Values.oauth }}
+{{- $deprecated := dict
+  "oauth.baseURL" (list $o.baseURL "oauth.authorizationServer.issuer")
+  "oauth.dex.issuerURL" (list $o.dex.issuerURL "oauth.authorizationServer.upstream.issuer")
+  "oauth.dex.clientID" (list $o.dex.clientID "oauth.authorizationServer.upstream.client.id")
+  "oauth.dex.clientSecret" (list $o.dex.clientSecret "oauth.authorizationServer.upstream.client.secretKeyRef")
+  "oauth.dex.caSecret.name" (list $o.dex.caSecret.name "oauth.authorizationServer.upstream.certificateAuthority.secretKeyRef")
+  "oauth.existingSecret" (list $o.existingSecret "oauth.authorizationServer.upstream.client.secretKeyRef")
+  "oauth.trustedAudiences" (list $o.trustedAudiences "the audiences of an oauth.resourceServer.trustedIssuers entry")
+  "oauth.sso.allowPrivateIPJWKSHosts" (list $o.sso.allowPrivateIPJWKSHosts "the allowPrivateIPJWKSHosts of an oauth.resourceServer.trustedIssuers entry")
+  "oauth.allowPublicClientRegistration" (list $o.allowPublicClientRegistration "nothing: MCP clients register with client ID metadata documents")
+  "oauth.dex.allowPrivateURLs" (list $o.dex.allowPrivateURLs "nothing: it has no effect")
+  "oauth.sso.allowPrivateIPs" (list $o.sso.allowPrivateIPs "nothing: it has no effect") }}
+{{- $set := list }}
+{{- range $key := keys $deprecated | sortAlpha }}{{ if index $deprecated $key 0 }}{{ $set = append $set $key }}{{ end }}{{ end }}
+{{- if and $o.enabled $set }}
+
+Deprecated values, removed in a later release:
+{{- range $set }}
+  {{ . }}: use {{ index $deprecated . 1 }}
+{{- end }}
 {{- end }}
