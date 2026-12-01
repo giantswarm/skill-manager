@@ -94,7 +94,7 @@ func TestServeDefaults(t *testing.T) {
 // exchanges, and its options need the endpoint.
 func TestServeGitHubTokenExchangeOptions(t *testing.T) {
 	exchange := []string{"--github-token-exchange-endpoint=https://muster.example.com/oauth/token", "--github-token-exchange-audience=skill-manager-app", "--github-token-exchange-client-id-file=/mounted/client-id", "--github-token-exchange-client-secret-file=/mounted/client-secret"}
-	_, err := parse(t, exchange...).serverConfig()
+	_, err := parse(t, exchange...).serverConfig(slog.New(slog.DiscardHandler))
 	assert.ErrorContains(t, err, "--enable-oauth")
 
 	o := parse(t, exchange...)
@@ -102,27 +102,31 @@ func TestServeGitHubTokenExchangeOptions(t *testing.T) {
 	require.NoError(t, validateGitHubExchange(o), "the client ID may come from its file")
 	assert.Equal(t, "skill-manager-app", o.gitHubExchangeConfig().Audience)
 
-	_, err = parse(t, "--github-token-exchange-audience=skill-manager-app").serverConfig()
+	_, err = parse(t, "--github-token-exchange-audience=skill-manager-app").serverConfig(slog.New(slog.DiscardHandler))
 	assert.ErrorContains(t, err, "--github-token-exchange-endpoint")
 }
 
 // The service token reaches the REST guard.
 func TestServeServiceToken(t *testing.T) {
+	dexEnvironment(t)
 	t.Setenv("SKILL_MANAGER_SERVICE_TOKEN", "s3cret")
-	cfg, err := parse(t, "--enable-oauth").serverConfig()
+	cfg, err := parse(t, "--enable-oauth").serverConfig(slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	assert.Equal(t, "s3cret", cfg.OAuth.ServiceToken)
 
-	_, err = parse(t).serverConfig()
+	_, err = parse(t).serverConfig(slog.New(slog.DiscardHandler))
 	assert.ErrorContains(t, err, "--enable-oauth", "a service token without OAuth guards nothing")
 }
 
-// The JWKS hosts allowed to resolve privately reach the OAuth configuration.
-func TestServeAllowPrivateIPJWKSHosts(t *testing.T) {
-	t.Setenv("SSO_ALLOW_PRIVATE_IP_JWKS_HOSTS", "keys.internal.example, jwks.internal.example")
-	cfg, err := parse(t, "--enable-oauth").serverConfig()
+// The MCP endpoint's allowed hosts and trusted origins come from
+// MCP_ALLOWED_HOSTS and MCP_ALLOWED_ORIGINS.
+func TestServeOriginPolicy(t *testing.T) {
+	t.Setenv("MCP_ALLOWED_HOSTS", "skills.example.com")
+	t.Setenv("MCP_ALLOWED_ORIGINS", "https://portal.example.com")
+	cfg, err := parse(t).serverConfig(slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
-	assert.Equal(t, []string{"keys.internal.example", "jwks.internal.example"}, cfg.OAuth.AllowPrivateIPJWKSHosts)
+	assert.Equal(t, []string{"skills.example.com"}, cfg.Origins.AllowedHosts)
+	assert.Equal(t, []string{"https://portal.example.com"}, cfg.Origins.TrustedOrigins)
 }
 
 // An environment value that does not parse fails the start, naming it.
@@ -150,8 +154,9 @@ func TestServeFlagWinsOverAnUnparsableEnvironment(t *testing.T) {
 // The service token is trimmed: a Secret written with a trailing newline
 // still matches.
 func TestServeTrimsTheServiceToken(t *testing.T) {
+	dexEnvironment(t)
 	t.Setenv("SKILL_MANAGER_SERVICE_TOKEN", "s3cret\n")
-	cfg, err := parse(t, "--enable-oauth").serverConfig()
+	cfg, err := parse(t, "--enable-oauth").serverConfig(slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	assert.Equal(t, "s3cret", cfg.OAuth.ServiceToken)
 }

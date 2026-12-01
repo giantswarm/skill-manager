@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/giantswarm/mcp-toolkit/httpx"
 	"github.com/giantswarm/mcp-toolkit/telemetry/metrics"
 	"github.com/giantswarm/mcp-toolkit/telemetry/tracing"
 	"github.com/spf13/cobra"
@@ -112,17 +113,17 @@ environment variable named next to it; flags win over the environment.`,
 	f.StringVar(&o.githubExchangeCAFile, "github-token-exchange-ca-file", envOr("SKILL_MANAGER_GITHUB_TOKEN_EXCHANGE_CA_FILE", ""), "Additional CA bundle for token exchange (SKILL_MANAGER_GITHUB_TOKEN_EXCHANGE_CA_FILE)")
 	f.StringVar(&o.ociRegistries, "oci-registries", envOr("SKILL_MANAGER_OCI_REGISTRIES", strings.Join(oci.DefaultHosts, ",")), "Comma-separated OCI registry hosts (host or host:port) an OCI skill or plugin may come from; no other registry, and none by IP address, is asked. Empty: none (SKILL_MANAGER_OCI_REGISTRIES)")
 	f.StringVar(&o.serviceToken, "service-token", envOr("SKILL_MANAGER_SERVICE_TOKEN", ""), "A bearer the REST API admits as the platform's own service caller, no person: agent-manager's migrate, which has no caller; no readability check applies to it. Prefer the environment (SKILL_MANAGER_SERVICE_TOKEN). Needs --enable-oauth")
-	f.BoolVar(&o.oauthEnabled, "enable-oauth", envBool(o.envErrs, "enable-oauth", "SKILL_MANAGER_OAUTH_ENABLED", false), "Require an OAuth 2.1 bearer token on the MCP endpoint and the REST API, validated against Dex (mcp-oauth) (SKILL_MANAGER_OAUTH_ENABLED)")
-	f.StringVar(&o.oauthBaseURL, "oauth-base-url", envOr("SKILL_MANAGER_OAUTH_BASE_URL", ""), "Public base URL of this server: the issuer of its OAuth metadata, https or loopback http (SKILL_MANAGER_OAUTH_BASE_URL)")
-	f.StringVar(&o.dexIssuerURL, "dex-issuer-url", envOr("DEX_ISSUER_URL", ""), "Dex issuer URL (DEX_ISSUER_URL)")
-	f.StringVar(&o.dexClientID, "dex-client-id", envOr("DEX_CLIENT_ID", ""), "Dex client ID (DEX_CLIENT_ID)")
-	f.StringVar(&o.dexClientSecret, "dex-client-secret", envOr("DEX_CLIENT_SECRET", ""), "Dex client secret; prefer the environment (DEX_CLIENT_SECRET)")
-	f.StringVar(&o.dexCAFile, "dex-ca-file", envOr("DEX_CA_FILE", ""), "PEM CA bundle of a Dex with a private certificate; verifies discovery, token and JWKS calls (DEX_CA_FILE)")
+	f.BoolVar(&o.oauthEnabled, "enable-oauth", envBool(o.envErrs, "enable-oauth", "SKILL_MANAGER_OAUTH_ENABLED", false), "Require an OAuth 2.1 bearer token on the MCP endpoint and the REST API (mcp-oauth, configured by the OAUTH_* variables) (SKILL_MANAGER_OAUTH_ENABLED)")
+	f.StringVar(&o.oauthBaseURL, "oauth-base-url", envOr("SKILL_MANAGER_OAUTH_BASE_URL", ""), "Deprecated: set OAUTH_ISSUER. Public base URL of this server (SKILL_MANAGER_OAUTH_BASE_URL)")
+	f.StringVar(&o.dexIssuerURL, "dex-issuer-url", envOr("DEX_ISSUER_URL", ""), "Deprecated: set OAUTH_DEX_ISSUER_URL. Dex issuer URL (DEX_ISSUER_URL)")
+	f.StringVar(&o.dexClientID, "dex-client-id", envOr("DEX_CLIENT_ID", ""), "Deprecated: set OAUTH_DEX_CLIENT_ID. Dex client ID (DEX_CLIENT_ID)")
+	f.StringVar(&o.dexClientSecret, "dex-client-secret", envOr("DEX_CLIENT_SECRET", ""), "Deprecated: set OAUTH_DEX_CLIENT_SECRET_FILE. Dex client secret (DEX_CLIENT_SECRET)")
+	f.StringVar(&o.dexCAFile, "dex-ca-file", envOr("DEX_CA_FILE", ""), "Deprecated: set OAUTH_DEX_CA_FILE. PEM CA bundle of a Dex with a private certificate (DEX_CA_FILE)")
 	f.BoolVar(&o.dexAllowPrivateIP, "allow-private-oauth-urls", envBool(o.envErrs, "allow-private-oauth-urls", "SKILL_MANAGER_OAUTH_ALLOW_PRIVATE_URLS", false), "Deprecated, no effect: the Dex client reaches private addresses and follows HTTP_PROXY, HTTPS_PROXY and NO_PROXY without it (SKILL_MANAGER_OAUTH_ALLOW_PRIVATE_URLS)")
-	f.StringVar(&o.oauthTrustedAudiences, "oauth-trusted-audiences", envOr("OAUTH_TRUSTED_AUDIENCES", ""), "Comma-separated OAuth client IDs whose Dex id_tokens are accepted as bearer tokens: the platform client and the audiences muster requires (OAUTH_TRUSTED_AUDIENCES)")
+	f.StringVar(&o.oauthTrustedAudiences, "oauth-trusted-audiences", envOr("OAUTH_TRUSTED_AUDIENCES", ""), "Deprecated: list the provider in OAUTH_TRUSTED_ISSUERS. Comma-separated OAuth client IDs whose ID tokens are accepted as bearer tokens (OAUTH_TRUSTED_AUDIENCES)")
 	f.BoolVar(&o.ssoAllowPrivateIPs, "sso-allow-private-ips", envBool(o.envErrs, "sso-allow-private-ips", "SSO_ALLOW_PRIVATE_IPS", false), "Deprecated, no effect: the issuer host of the configured provider may resolve to a private address for its JWKS without it; list any other JWKS host in --sso-allow-private-ip-jwks-hosts (SSO_ALLOW_PRIVATE_IPS)")
-	f.StringVar(&o.ssoAllowPrivateIPJWKSHosts, "sso-allow-private-ip-jwks-hosts", envOr("SSO_ALLOW_PRIVATE_IP_JWKS_HOSTS", ""), "Comma-separated hosts, other than the issuer's own, whose JWKS may resolve to an RFC 1918 or RFC 4193 address: a jwks_uri the IdP's discovery document puts on another host. Loopback and link-local stay refused (SSO_ALLOW_PRIVATE_IP_JWKS_HOSTS)")
-	f.BoolVar(&o.allowPublicClientRegistration, "allow-public-client-registration", envBool(o.envErrs, "allow-public-client-registration", "SKILL_MANAGER_OAUTH_ALLOW_PUBLIC_REGISTRATION", false), "Accept unauthenticated dynamic client registration; labs only (SKILL_MANAGER_OAUTH_ALLOW_PUBLIC_REGISTRATION)")
+	f.StringVar(&o.ssoAllowPrivateIPJWKSHosts, "sso-allow-private-ip-jwks-hosts", envOr("SSO_ALLOW_PRIVATE_IP_JWKS_HOSTS", ""), "Deprecated: set OAUTH_ALLOW_PRIVATE_IP_JWKS_HOSTS. Comma-separated JWKS hosts, other than the issuer's own, that may resolve to an RFC 1918 or RFC 4193 address (SSO_ALLOW_PRIVATE_IP_JWKS_HOSTS)")
+	f.BoolVar(&o.allowPublicClientRegistration, "allow-public-client-registration", envBool(o.envErrs, "allow-public-client-registration", "SKILL_MANAGER_OAUTH_ALLOW_PUBLIC_REGISTRATION", false), "Deprecated: set OAUTH_ALLOW_PUBLIC_CLIENT_REGISTRATION. Accept unauthenticated dynamic client registration; labs only (SKILL_MANAGER_OAUTH_ALLOW_PUBLIC_REGISTRATION)")
 	return cmd, o
 }
 
@@ -151,9 +152,11 @@ func (o *serveOptions) tokenSource() (skills.TokenSource, error) {
 	return skills.NewApp(o.githubAPIURL, o.appID, o.appInstall, key, nil)
 }
 
-// serverConfig is the listener's configuration.
-func (o *serveOptions) serverConfig() (server.Config, error) {
-	cfg := server.Config{Addr: o.listen, MCPPath: o.mcpPath}
+// serverConfig is the listener's configuration. With --enable-oauth it reads
+// mcp-oauth's settings from the OAUTH_* variables, after setting those the
+// deprecated options supply.
+func (o *serveOptions) serverConfig(log *slog.Logger) (server.Config, error) {
+	cfg := server.Config{Addr: o.listen, MCPPath: o.mcpPath, Origins: httpx.OriginPolicyFromEnv()}
 	if err := validateGitHubExchange(o); err != nil {
 		return server.Config{}, err
 	}
@@ -163,17 +166,11 @@ func (o *serveOptions) serverConfig() (server.Config, error) {
 	if !o.oauthEnabled {
 		return cfg, nil
 	}
-	cfg.OAuth = &server.OAuthConfig{
-		BaseURL:                       o.oauthBaseURL,
-		DexIssuerURL:                  o.dexIssuerURL,
-		DexClientID:                   o.dexClientID,
-		DexClientSecret:               o.dexClientSecret,
-		DexCAFile:                     o.dexCAFile,
-		TrustedAudiences:              splitList(o.oauthTrustedAudiences),
-		AllowPrivateIPJWKSHosts:       splitList(o.ssoAllowPrivateIPJWKSHosts),
-		AllowPublicClientRegistration: o.allowPublicClientRegistration,
-		ServiceToken:                  strings.TrimSpace(o.serviceToken),
+	settings, err := loadOAuthSettings(o, log)
+	if err != nil {
+		return server.Config{}, err
 	}
+	cfg.OAuth = &server.OAuthConfig{Settings: settings, ServiceToken: strings.TrimSpace(o.serviceToken)}
 	return cfg, nil
 }
 
@@ -202,7 +199,7 @@ func runServe(ctx context.Context, o *serveOptions) error {
 	if err != nil {
 		return err
 	}
-	srvCfg, err := o.serverConfig()
+	srvCfg, err := o.serverConfig(log)
 	if err != nil {
 		return err
 	}

@@ -11,10 +11,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
+	"github.com/giantswarm/mcp-toolkit/httpx"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 
@@ -31,6 +31,11 @@ type Config struct {
 	// server's own, and every call carries the caller's identity. Off:
 	// anonymous.
 	OAuth *OAuthConfig
+	// Origins names the Host values a proxy in front of the listener keeps
+	// and the browser origins trusted on the MCP endpoint
+	// (httpx.OriginPolicyFromEnv). Empty: same-origin browsers and clients
+	// without browser headers only.
+	Origins httpx.OriginPolicy
 }
 
 // Server is the assembled HTTP server.
@@ -85,15 +90,19 @@ func New(cfg Config, rest *api.REST, mcpSrv *mcpserver.MCPServer, log *slog.Logg
 	mux.Handle(api.Prefix+"/", guarded)
 
 	if mcpSrv != nil {
+		// Stateless: every request stands alone, so any replica answers it.
+		s.mcp = mcpserver.NewStreamableHTTPServer(mcpSrv,
+			mcpserver.WithEndpointPath(cfg.MCPPath),
+			mcpserver.WithStateLess(true),
+			mcpserver.WithAllowedHosts(cfg.Origins.AllowedHosts...))
+		protected, err := httpx.ProtectOriginWith(s.guardMCP(s.mcp), cfg.Origins)
+		if err != nil {
+			return nil, fmt.Errorf("MCP origin policy: %w", err)
+		}
 		// mcp-go reads a POST body whole before validating it
 		// (CVE-2026-108859); the bound keeps that read to what the REST API
 		// accepts.
-		s.mcp = mcpserver.NewStreamableHTTPServer(mcpSrv, mcpserver.WithEndpointPath(cfg.MCPPath))
-		allowed := ""
-		if cfg.OAuth != nil {
-			allowed = origin(cfg.OAuth.BaseURL)
-		}
-		mux.Handle(cfg.MCPPath, http.MaxBytesHandler(checkOrigin(allowed, s.guardMCP(s.mcp)), maxMCPBodyBytes))
+		mux.Handle(cfg.MCPPath, http.MaxBytesHandler(protected, maxMCPBodyBytes))
 	}
 	s.http = &http.Server{
 		Addr:              cfg.Addr,
@@ -134,32 +143,6 @@ func (s *Server) guard(next http.Handler) http.Handler {
 	return s.oauth.protectREST(next)
 }
 
-// checkOrigin refuses an MCP request whose Origin header is present and not
-// allowed with 403, as the Streamable HTTP transport requires against DNS
-// rebinding. The MCP clients are servers (muster), which send no Origin; a
-// browser is only admitted from allowed, this server's own public origin
-// ("" admits none).
-func checkOrigin(allowed string, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if o := r.Header.Get("Origin"); o != "" && (allowed == "" || !strings.EqualFold(o, allowed)) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","error":{"code":-32600,"message":"origin not allowed"}}`))
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-// origin is the scheme://host[:port] of rawURL; "" when it has none.
-func origin(rawURL string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return ""
-	}
-	return u.Scheme + "://" + u.Host
-}
-
 // maxMCPBodyBytes bounds an MCP request body, as the REST API bounds its own.
 const maxMCPBodyBytes = 1 << 20
 
@@ -194,7 +177,7 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	// The MCP sessions first: an open listening stream never goes idle, and
+	// The MCP streams first: an open listening stream never goes idle, and
 	// Shutdown would wait for it to the deadline.
 	if s.mcp != nil {
 		if err := s.mcp.Shutdown(shutdownCtx); err != nil {
