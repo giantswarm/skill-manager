@@ -328,10 +328,22 @@ muster:
 networkPolicy:
   # -- Create a Kubernetes NetworkPolicy for the pod.
   enabled: true
-  # -- Namespaces allowed to reach the MCP endpoint and the REST API (label
-  # kubernetes.io/metadata.name), besides the release namespace. List
-  # muster's, agent-manager's and the portal's namespaces when they run
-  # elsewhere, or they cannot reach the server.
+  # -- NetworkPolicy peers allowed to reach the MCP endpoint and the REST
+  # API: muster, agentgateway and agent-manager. Pod selectors alone match
+  # the release namespace; add a `namespaceSelector` for a caller elsewhere.
+  gatewayPeers:  # @schema item: object ; itemProperties: {podSelector: {type: object, additionalProperties: true}, namespaceSelector: {type: object, additionalProperties: true}, ipBlock: {type: object, additionalProperties: true}}
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: muster
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: agentgateway
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: agent-manager
+  # -- Deprecated: list a `gatewayPeers` entry with a `namespaceSelector`.
+  # Namespaces whose every pod may reach the API (label
+  # kubernetes.io/metadata.name), in addition to `gatewayPeers`.
   ingressNamespaces: []
   # -- Allow egress on 443 to every destination: GitHub, OCI registries and
   # an external Dex. Vanilla NetworkPolicy cannot select by name; narrow with
@@ -342,10 +354,19 @@ networkPolicy:
   allowInternet: true
   # -- Extra egress CIDRs.
   egressCIDRs: []
-  # -- Namespaces allowed to scrape the metrics port (label
-  # kubernetes.io/metadata.name), when `observability.metrics.enabled`.
-  metricsNamespaces:
-    - kube-system
+  # -- NetworkPolicy peers allowed to scrape the metrics port, when
+  # `observability.metrics.enabled`.
+  metricsPeers:  # @schema item: object ; itemProperties: {podSelector: {type: object, additionalProperties: true}, namespaceSelector: {type: object, additionalProperties: true}, ipBlock: {type: object, additionalProperties: true}}
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: alloy
+          app.kubernetes.io/instance: alloy-metrics
+  # -- Deprecated: list a `metricsPeers` entry. Namespaces whose every pod
+  # may scrape the metrics port, in addition to `metricsPeers`.
+  metricsNamespaces: []
 
 serviceAccount:
   # -- Create a ServiceAccount.
@@ -387,6 +408,18 @@ service:
   type: ClusterIP
   # -- Service port (the container listens on 8080).
   port: 8080
+
+httpRoute:
+  # -- Expose the service through a Gateway API HTTPRoute.
+  enabled: false
+  # -- parentRefs of the HTTPRoute (required when enabled).
+  parentRefs: []  # @schema item: object ; itemProperties: {name: {type: string}, namespace: {type: string}, sectionName: {type: string}, kind: {type: string}, group: {type: string}, port: {type: integer}}
+  # -- Hostnames matched by the route.
+  hostnames: []
+  # -- Annotations on the HTTPRoute.
+  annotations: {}  # @schema additionalProperties: true
+  # -- Labels on the HTTPRoute.
+  labels: {}  # @schema additionalProperties: true
 
 # -- Container resources.
 resources:
@@ -442,9 +475,9 @@ serviceMonitor:
   interval: ""
   # -- Labels on the ServiceMonitor, beside the chart's own. The Giant Swarm
   # observability platform routes a scrape to a Mimir tenant by
-  # `observability.giantswarm.io/tenant`; a monitor without it writes to no
-  # tenant.
-  labels: {}  # @schema additionalProperties: true
+  # `observability.giantswarm.io/tenant`, which the ServiceMonitor requires.
+  labels:  # @schema additionalProperties: true
+    observability.giantswarm.io/tenant: giantswarm
 
 logging:
   # -- Enable debug logging.

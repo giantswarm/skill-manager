@@ -38,9 +38,13 @@ With {{ .Values.replicaCount }} replicas, tokens this server issues itself live 
   "oauth.allowPublicClientRegistration" (list $o.allowPublicClientRegistration "nothing: MCP clients register with client ID metadata documents")
   "oauth.dex.allowPrivateURLs" (list $o.dex.allowPrivateURLs "nothing: it has no effect")
   "oauth.sso.allowPrivateIPs" (list $o.sso.allowPrivateIPs "nothing: it has no effect") }}
+{{- if not $o.enabled }}{{ $deprecated = dict }}{{ end }}
+{{- $np := .Values.networkPolicy }}
+{{- $_ := set $deprecated "networkPolicy.ingressNamespaces" (list $np.ingressNamespaces "a networkPolicy.gatewayPeers entry with a namespaceSelector") }}
+{{- $_ = set $deprecated "networkPolicy.metricsNamespaces" (list $np.metricsNamespaces "a networkPolicy.metricsPeers entry") }}
 {{- $set := list }}
 {{- range $key := keys $deprecated | sortAlpha }}{{ if index $deprecated $key 0 }}{{ $set = append $set $key }}{{ end }}{{ end }}
-{{- if and $o.enabled $set }}
+{{- if $set }}
 
 Deprecated values, removed in a later release:
 {{- range $set }}

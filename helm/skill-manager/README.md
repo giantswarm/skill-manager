@@ -82,10 +82,12 @@ Owns the Agent Platform's skill sources, lists their skills and pins skills and 
 | muster.mcpServer.timeout | int | `30` | How long muster waits for a tool's answer, in seconds (the MCPServer's `spec.timeout`, 1 to 300): muster's default. |
 | muster.mcpServer.auth | object | `{"forwardToken":true,"requiredAudiences":[]}` | How muster authenticates to this server; rendered only with `oauth.enabled`. `forwardToken` makes muster forward the session's Dex id_token byte-identical (the SSO path this chart trusts through its trusted audiences); with `github.tokenExchange` the CR also lists its `audience` under `auth.providerApps`. `requiredAudiences` are extra audiences that token must carry — the Dex cross-client audience the kube-apiserver trusts (`dex-k8s-authenticator` on Giant Swarm clusters; agentlab's is `kubernetes`); muster requests them at login, so users re-login after a change. They are trusted as bearer audiences by construction, since the server's trusted audiences are `oauth.trustedAudiences` plus this list. |
 | networkPolicy.enabled | bool | `true` | Create a Kubernetes NetworkPolicy for the pod. |
-| networkPolicy.ingressNamespaces | list | `[]` | Namespaces allowed to reach the MCP endpoint and the REST API (label kubernetes.io/metadata.name), besides the release namespace. List muster's, agent-manager's and the portal's namespaces when they run elsewhere, or they cannot reach the server. |
+| networkPolicy.gatewayPeers | list | `[{"podSelector":{"matchLabels":{"app.kubernetes.io/name":"muster"}}},{"podSelector":{"matchLabels":{"app.kubernetes.io/name":"agentgateway"}}},{"podSelector":{"matchLabels":{"app.kubernetes.io/name":"agent-manager"}}}]` | NetworkPolicy peers allowed to reach the MCP endpoint and the REST API: muster, agentgateway and agent-manager. Pod selectors alone match the release namespace; add a `namespaceSelector` for a caller elsewhere. |
+| networkPolicy.ingressNamespaces | list | `[]` | Deprecated: list a `gatewayPeers` entry with a `namespaceSelector`. Namespaces whose every pod may reach the API (label kubernetes.io/metadata.name), in addition to `gatewayPeers`. |
 | networkPolicy.allowInternet | bool | `true` | Allow egress on 443 to every destination: GitHub, OCI registries and an external Dex. Vanilla NetworkPolicy cannot select by name; narrow with egressCIDRs instead when the addresses are known. With `oauth.enabled`, Dex's own port is opened from its issuer URL as well: its namespace for an in-cluster `<svc>.<namespace>.svc` host (e.g. port 5556), every address otherwise. |
 | networkPolicy.egressCIDRs | list | `[]` | Extra egress CIDRs. |
-| networkPolicy.metricsNamespaces | list | `["kube-system"]` | Namespaces allowed to scrape the metrics port (label kubernetes.io/metadata.name), when `observability.metrics.enabled`. |
+| networkPolicy.metricsPeers | list | `[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"kube-system"}},"podSelector":{"matchLabels":{"app.kubernetes.io/instance":"alloy-metrics","app.kubernetes.io/name":"alloy"}}}]` | NetworkPolicy peers allowed to scrape the metrics port, when `observability.metrics.enabled`. |
+| networkPolicy.metricsNamespaces | list | `[]` | Deprecated: list a `metricsPeers` entry. Namespaces whose every pod may scrape the metrics port, in addition to `metricsPeers`. |
 | serviceAccount.create | bool | `true` | Create a ServiceAccount. |
 | serviceAccount.annotations | object | `{}` | Annotations on the ServiceAccount. |
 | serviceAccount.name | string | `""` | ServiceAccount name (generated when empty). |
@@ -95,6 +97,11 @@ Owns the Agent Platform's skill sources, lists their skills and pins skills and 
 | securityContext | object | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"readOnlyRootFilesystem":true,"runAsGroup":1000,"runAsNonRoot":true,"runAsUser":1000,"seccompProfile":{"type":"RuntimeDefault"}}` | Container security context. |
 | service.type | string | `"ClusterIP"` | Service type. |
 | service.port | int | `8080` | Service port (the container listens on 8080). |
+| httpRoute.enabled | bool | `false` | Expose the service through a Gateway API HTTPRoute. |
+| httpRoute.parentRefs | list | `[]` | parentRefs of the HTTPRoute (required when enabled). |
+| httpRoute.hostnames | list | `[]` | Hostnames matched by the route. |
+| httpRoute.annotations | object | `{}` | Annotations on the HTTPRoute. |
+| httpRoute.labels | object | `{}` | Labels on the HTTPRoute. |
 | resources | object | `{"limits":{"cpu":"500m","ephemeral-storage":"100Mi","memory":"256Mi"},"requests":{"cpu":"50m","ephemeral-storage":"50Mi","memory":"64Mi"}}` | Container resources. |
 | observability.otel.endpoint | string | `""` | OTLP collector URL for traces, e.g. `http://otlp-gateway.kube-system.svc:4317` (gRPC) or `https://tempo.example.com:4318` (with protocol `http/protobuf`). Empty exports nothing; inbound `traceparent` headers still propagate. With `networkPolicy.enabled` the policy opens egress to it: the Service's namespace for an in-cluster host, every address otherwise. |
 | observability.otel.protocol | string | `"grpc"` | OTLP protocol: `grpc` or `http/protobuf`. |
@@ -106,7 +113,7 @@ Owns the Agent Platform's skill sources, lists their skills and pins skills and 
 | observability.metrics.port | int | `9464` | Port of the metrics listener, apart from the MCP port so the OAuth guard never covers it. |
 | serviceMonitor.enabled | bool | `false` | Render a ServiceMonitor for the `metrics` port. Also needs `observability.metrics.enabled`. |
 | serviceMonitor.interval | string | `""` | Scrape interval; empty uses the Prometheus Operator default. |
-| serviceMonitor.labels | object | `{}` | Labels on the ServiceMonitor, beside the chart's own. The Giant Swarm observability platform routes a scrape to a Mimir tenant by `observability.giantswarm.io/tenant`; a monitor without it writes to no tenant. |
+| serviceMonitor.labels | object | `{"observability.giantswarm.io/tenant":"giantswarm"}` | Labels on the ServiceMonitor, beside the chart's own. The Giant Swarm observability platform routes a scrape to a Mimir tenant by `observability.giantswarm.io/tenant`, which the ServiceMonitor requires. |
 | logging.verbose | bool | `false` | Enable debug logging. |
 | extraArgs | list | `[]` | Extra container arguments. |
 | extraEnv | list | `[]` | Extra environment variables. |

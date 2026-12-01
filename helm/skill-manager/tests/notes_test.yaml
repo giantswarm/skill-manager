@@ -44,3 +44,14 @@ tests:
     asserts:
       - notMatchRegexRaw:
           pattern: Deprecated values
+
+  - it: names the deprecated NetworkPolicy namespaces
+    set:
+      networkPolicy:
+        ingressNamespaces: [kagent]
+        metricsNamespaces: [monitoring]
+    asserts:
+      - matchRegexRaw:
+          pattern: "networkPolicy.ingressNamespaces: use a networkPolicy.gatewayPeers entry with a namespaceSelector"
+      - matchRegexRaw:
+          pattern: "networkPolicy.metricsNamespaces: use a networkPolicy.metricsPeers entry"

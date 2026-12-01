@@ -161,6 +161,58 @@
             "type": "object",
             "additionalProperties": true
         },
+        "httpRoute": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "annotations": {
+                    "type": "object",
+                    "description": "Annotations on the HTTPRoute.",
+                    "additionalProperties": true
+                },
+                "enabled": {
+                    "type": "boolean",
+                    "description": "Expose the service through a Gateway API HTTPRoute."
+                },
+                "hostnames": {
+                    "type": "array",
+                    "description": "Hostnames matched by the route."
+                },
+                "labels": {
+                    "type": "object",
+                    "description": "Labels on the HTTPRoute.",
+                    "additionalProperties": true
+                },
+                "parentRefs": {
+                    "type": "array",
+                    "description": "parentRefs of the HTTPRoute (required when enabled).",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "group": {
+                                "type": "string"
+                            },
+                            "kind": {
+                                "type": "string"
+                            },
+                            "name": {
+                                "type": "string"
+                            },
+                            "namespace": {
+                                "type": "string"
+                            },
+                            "port": {
+                                "type": "integer"
+                            },
+                            "sectionName": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "image": {
             "type": "object",
             "additionalProperties": false,
@@ -378,15 +430,56 @@
                     "type": "boolean",
                     "description": "Create a Kubernetes NetworkPolicy for the pod."
                 },
+                "gatewayPeers": {
+                    "type": "array",
+                    "description": "NetworkPolicy peers allowed to reach the MCP endpoint and the REST API: muster, agentgateway and agent-manager. Pod selectors alone match the release namespace; add a `namespaceSelector` for a caller elsewhere.",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "ipBlock": {
+                                "type": "object",
+                                "additionalProperties": true
+                            },
+                            "namespaceSelector": {
+                                "type": "object",
+                                "additionalProperties": true
+                            },
+                            "podSelector": {
+                                "type": "object",
+                                "additionalProperties": true
+                            }
+                        }
+                    }
+                },
                 "ingressNamespaces": {
                     "type": "array",
-                    "description": "Namespaces allowed to reach the MCP endpoint and the REST API (label kubernetes.io/metadata.name), besides the release namespace. List muster's, agent-manager's and the portal's namespaces when they run elsewhere, or they cannot reach the server."
+                    "description": "Deprecated: list a `gatewayPeers` entry with a `namespaceSelector`. Namespaces whose every pod may reach the API (label kubernetes.io/metadata.name), in addition to `gatewayPeers`."
                 },
                 "metricsNamespaces": {
                     "type": "array",
-                    "description": "Namespaces allowed to scrape the metrics port (label kubernetes.io/metadata.name), when `observability.metrics.enabled`.",
+                    "description": "Deprecated: list a `metricsPeers` entry. Namespaces whose every pod may scrape the metrics port, in addition to `metricsPeers`."
+                },
+                "metricsPeers": {
+                    "type": "array",
+                    "description": "NetworkPolicy peers allowed to scrape the metrics port, when `observability.metrics.enabled`.",
                     "items": {
-                        "type": "string"
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "ipBlock": {
+                                "type": "object",
+                                "additionalProperties": true
+                            },
+                            "namespaceSelector": {
+                                "type": "object",
+                                "additionalProperties": true
+                            },
+                            "podSelector": {
+                                "type": "object",
+                                "additionalProperties": true
+                            }
+                        }
                     }
                 }
             }
@@ -968,8 +1061,13 @@
                 },
                 "labels": {
                     "type": "object",
-                    "description": "Labels on the ServiceMonitor, beside the chart's own. The Giant Swarm observability platform routes a scrape to a Mimir tenant by `observability.giantswarm.io/tenant`; a monitor without it writes to no tenant.",
-                    "additionalProperties": true
+                    "description": "Labels on the ServiceMonitor, beside the chart's own. The Giant Swarm observability platform routes a scrape to a Mimir tenant by `observability.giantswarm.io/tenant`, which the ServiceMonitor requires.",
+                    "additionalProperties": true,
+                    "properties": {
+                        "observability.giantswarm.io/tenant": {
+                            "type": "string"
+                        }
+                    }
                 }
             }
         },

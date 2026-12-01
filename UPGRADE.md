@@ -25,6 +25,8 @@ that removes the old ones.
 | `oauth.sso.allowPrivateIPJWKSHosts` | the `allowPrivateIPJWKSHosts` of an `oauth.resourceServer.trustedIssuers` entry |
 | `oauth.allowPublicClientRegistration` | nothing: MCP clients register with client ID metadata documents |
 | `oauth.dex.allowPrivateURLs`, `oauth.sso.allowPrivateIPs` | nothing: they have no effect |
+| `networkPolicy.ingressNamespaces` | a `networkPolicy.gatewayPeers` entry with a `namespaceSelector` |
+| `networkPolicy.metricsNamespaces` | a `networkPolicy.metricsPeers` entry |
 
 - **Configuration through `OAUTH_*` variables.** The chart renders mcp-oauth's
   `OAUTH_*` variables instead of the flags, and mounts the Dex client secret as a
@@ -46,6 +48,18 @@ that removes the old ones.
   server's public URL.
 - **Token introspection.** `/oauth/introspect` is no longer served. Set
   `OAUTH_ENABLE_INTROSPECTION_ENDPOINT=true` in `extraEnv` if a client uses it.
+- **Who may reach the server.** The NetworkPolicy admits muster, agentgateway
+  and agent-manager in the release namespace (`networkPolicy.gatewayPeers`)
+  instead of every pod there, and the `alloy-metrics` scraper in `kube-system`
+  (`networkPolicy.metricsPeers`) instead of every pod in `kube-system`. A caller
+  in the release namespace with another `app.kubernetes.io/name` needs a
+  `gatewayPeers` entry. Namespaces listed in the deprecated
+  `ingressNamespaces` and `metricsNamespaces` stay admitted.
+- **ServiceMonitor tenant.** `serviceMonitor.labels` defaults to
+  `observability.giantswarm.io/tenant: giantswarm`, and a ServiceMonitor without
+  that label fails to render.
+- **HTTPRoute.** `httpRoute.*` renders an optional Gateway API route, off by
+  default.
 - **Stateless endpoint.** `/mcp` hands out no `Mcp-Session-Id`; any replica
   answers any request.
 - **Browser and proxy access.** `/mcp` refuses cross-origin browser requests and,

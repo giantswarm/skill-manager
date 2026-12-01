@@ -1,5 +1,6 @@
-# The NetworkPolicy is on by default: ingress from the release namespace and
-# the listed ones (muster's), egress to DNS and 443.
+# The NetworkPolicy is on by default: ingress from muster, agentgateway and
+# agent-manager in the release namespace, plus the deprecated listed
+# namespaces; metrics from the alloy-metrics scraper; egress to DNS and 443.
 #
 # Run with: make helm-test (helm unittest helm/skill-manager)
 suite: networkpolicy
@@ -9,14 +10,49 @@ release:
   name: skill-manager
   namespace: agent-platform
 tests:
-  - it: is rendered by default
+  - it: admits only the gateway peers by default
     asserts:
       - isKind:
           of: NetworkPolicy
-      - contains:
+      - equal:
           path: spec.ingress[0].from
-          content:
-            podSelector: {}
+          value:
+            - podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: muster
+            - podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: agentgateway
+            - podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: agent-manager
+      - lengthEqual:
+          path: spec.ingress
+          count: 2
+
+  - it: admits the alloy-metrics scraper to the metrics port
+    asserts:
+      - equal:
+          path: spec.ingress[1].from
+          value:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: kube-system
+              podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: alloy
+                  app.kubernetes.io/instance: alloy-metrics
+
+  - it: admits nothing without peers
+    set:
+      networkPolicy:
+        gatewayPeers: []
+      observability:
+        metrics:
+          enabled: false
+    asserts:
+      - isNullOrEmpty:
+          path: spec.ingress
 
   - it: admits the listed namespaces
     set:
