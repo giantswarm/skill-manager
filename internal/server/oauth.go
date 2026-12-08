@@ -33,7 +33,7 @@ import (
 // request (identity package).
 type OAuthConfig struct {
 	// Settings is mcp-oauth's configuration, read from the OAUTH_* variables
-	// by oauthconfig.SettingsFromEnv.
+	// by mcp-oauth's oauthconfig.
 	Settings oauthconfig.Settings
 	// ServiceToken, when set, is a bearer the REST API admits as the
 	// platform's own service caller (identity.ContextWithService): agent-

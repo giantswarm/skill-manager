@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"log/slog"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -90,6 +91,8 @@ func TestLoadOAuthSettingsFromDeprecatedOptions(t *testing.T) {
 	assert.True(t, settings.Server.EnableClientIDMetadataDocuments)
 	assert.Contains(t, output.String(), "--dex-issuer-url (DEX_ISSUER_URL) is deprecated and will be removed in a later release: set OAUTH_DEX_ISSUER_URL")
 	assert.NotContains(t, output.String(), "dex-secret-value", "no secret value is logged")
+	assert.Empty(t, os.Getenv("OAUTH_DEX_ISSUER_URL"), "the environment is not written")
+	assert.Empty(t, os.Getenv("OAUTH_PROVIDER"), "the environment is not written")
 }
 
 func TestLoadOAuthSettingsRefusesGitHub(t *testing.T) {
@@ -102,7 +105,7 @@ func TestLoadOAuthSettingsRefusesGitHub(t *testing.T) {
 	require.ErrorContains(t, err, "OAUTH_PROVIDER=github is not supported")
 }
 
-// clearOAuthEnvironment empties the OAUTH_* variables loadOAuthSettings sets,
+// clearOAuthEnvironment empties the OAUTH_* variables loadOAuthSettings reads,
 // so each test starts from none and its own settings do not leak.
 func clearOAuthEnvironment(t *testing.T) {
 	t.Helper()
