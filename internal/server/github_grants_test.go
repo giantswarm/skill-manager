@@ -17,6 +17,7 @@ import (
 
 	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/giantswarm/mcp-oauth/providers"
+	"github.com/giantswarm/mcp-oauth/storage/memory"
 	"github.com/giantswarm/mcp-oauth/thirdparty"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
@@ -39,48 +40,54 @@ func (subjects) SubjectIdentifier(user *providers.UserInfo) (providers.SubjectId
 	return alice, nil
 }
 
-// grantStore holds grants by key; calls counts the lookups.
+// grantStore is mcp-oauth's memory grant store, whose sealed grant is the
+// access token itself; calls counts the token lookups.
 type grantStore struct {
-	mu     sync.Mutex
-	tokens map[thirdparty.GrantKey]string
-	calls  int
-	err    error
+	thirdparty.GrantStore
+	mu    sync.Mutex
+	calls int
+	err   error
 }
 
-func (s *grantStore) Token(_ context.Context, key thirdparty.GrantKey) (*oauth2.Token, error) {
+func newGrantStore(t *testing.T) *grantStore {
+	t.Helper()
+	backend := memory.New()
+	t.Cleanup(backend.Stop)
+	return &grantStore{GrantStore: backend.ThirdPartyGrantStore()}
+}
+
+func (s *grantStore) Token(ctx context.Context, key thirdparty.GrantKey) (*oauth2.Token, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.calls++
-	if s.err != nil {
-		return nil, s.err
+	err := s.err
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
 	}
-	if token, ok := s.tokens[key]; ok {
-		return &oauth2.Token{AccessToken: token}, nil
+	sealed, err := s.Get(ctx, key)
+	if errors.Is(err, thirdparty.ErrGrantNotFound) {
+		return nil, &thirdparty.AuthorizationRequiredError{ConnectURL: "https://skill-manager.example/connect/github?for=" + key.Owner.Subject}
 	}
-	return nil, &thirdparty.AuthorizationRequiredError{ConnectURL: "https://skill-manager.example/connect/github?for=" + key.Owner.Subject}
+	if err != nil {
+		return nil, err
+	}
+	return &oauth2.Token{AccessToken: string(sealed)}, nil
 }
 
-func (s *grantStore) Delete(_ context.Context, key thirdparty.GrantKey) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.tokens, key)
-	return nil
-}
-
-func (s *grantStore) has(key thirdparty.GrantKey) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, ok := s.tokens[key]
-	return ok
+func (s *grantStore) has(t *testing.T, key thirdparty.GrantKey) string {
+	t.Helper()
+	sealed, err := s.Get(context.Background(), key)
+	if errors.Is(err, thirdparty.ErrGrantNotFound) {
+		return ""
+	}
+	require.NoError(t, err)
+	return string(sealed)
 }
 
 func (s *grantStore) save(key thirdparty.GrantKey, token string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.tokens == nil {
-		s.tokens = map[thirdparty.GrantKey]string{}
+	if err := s.Save(context.Background(), key, []byte(token), 0); err != nil {
+		panic(err)
 	}
-	s.tokens[key] = token
 }
 
 type connectLinks struct{}
@@ -115,7 +122,7 @@ func requireAsked(t *testing.T, err error) {
 }
 
 func TestGrantsIsTheStoredGrantOfTheCaller(t *testing.T) {
-	store := &grantStore{}
+	store := newGrantStore(t)
 	store.save(aliceKey, "ghu-alice")
 	g := newGrants(t, store, nil)
 
@@ -123,11 +130,11 @@ func TestGrantsIsTheStoredGrantOfTheCaller(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "ghu-alice", token.Value)
 	requireAsked(t, token.Refused(t.Context()))
-	require.False(t, store.has(aliceKey), "the grant GitHub refused is dropped")
+	require.Empty(t, store.has(t, aliceKey), "the grant GitHub refused is dropped")
 }
 
 func TestGrantsAsksWithTheConnectURLWhenNoneIsStored(t *testing.T) {
-	_, err := newGrants(t, &grantStore{}, nil).Grant().Token(asPerson(t.Context(), alice.Subject, false))
+	_, err := newGrants(t, newGrantStore(t), nil).Grant().Token(asPerson(t.Context(), alice.Subject, false))
 	requireAsked(t, err)
 }
 
@@ -138,7 +145,7 @@ func TestGrantsRefusesBeforeAnyLookup(t *testing.T) {
 		"no subject identifier":          asPerson(t.Context(), "mapped-name", false),
 	} {
 		t.Run(name, func(t *testing.T) {
-			store := &grantStore{}
+			store := newGrantStore(t)
 			store.save(aliceKey, "ghu-alice")
 			fallback := &catalog.GitHubGrant{Token: func(context.Context) (catalog.UserToken, error) {
 				t.Fatal("muster's grant is not asked")
@@ -159,19 +166,19 @@ func TestGrantsFallsBackToMustersGrant(t *testing.T) {
 	}
 	ctx := asPerson(t.Context(), alice.Subject, false)
 
-	store := &grantStore{}
+	store := newGrantStore(t)
 	token, err := newGrants(t, store, musterToken("ghu-muster", nil)).Grant().Token(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "ghu-muster", token.Value)
 	requireAsked(t, token.Refused(ctx))
 
-	_, err = newGrants(t, &grantStore{}, musterToken("", &catalog.ErrGrantRequired{App: "skills-app", Reason: "grant it in muster"})).Grant().Token(ctx)
+	_, err = newGrants(t, newGrantStore(t), musterToken("", &catalog.ErrGrantRequired{App: "skills-app", Reason: "grant it in muster"})).Grant().Token(ctx)
 	requireAsked(t, err)
 
-	_, err = newGrants(t, &grantStore{}, musterToken("", errors.New("broker unavailable"))).Grant().Token(ctx)
+	_, err = newGrants(t, newGrantStore(t), musterToken("", errors.New("broker unavailable"))).Grant().Token(ctx)
 	requireAsked(t, err)
 
-	store = &grantStore{}
+	store = newGrantStore(t)
 	store.save(aliceKey, "ghu-alice")
 	token, err = newGrants(t, store, musterToken("ghu-muster", nil)).Grant().Token(ctx)
 	require.NoError(t, err)
@@ -179,14 +186,15 @@ func TestGrantsFallsBackToMustersGrant(t *testing.T) {
 }
 
 func TestGrantsStoreFailureIsNoAsk(t *testing.T) {
-	store := &grantStore{err: errors.New("sealed record does not open")}
+	store := newGrantStore(t)
+	store.err = errors.New("sealed record does not open")
 	_, err := newGrants(t, store, nil).Grant().Token(asPerson(t.Context(), alice.Subject, false))
 	require.EqualError(t, err, "GitHub authorization is unavailable")
 }
 
 func TestAcceptedRetryWaitsForTheSavedGrant(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		store := &grantStore{}
+		store := newGrantStore(t)
 		g := newGrants(t, store, nil)
 		ctx := catalog.ContextWithConnectAccepted(asPerson(t.Context(), alice.Subject, false))
 		go func() {
@@ -203,7 +211,7 @@ func TestAcceptedRetryWaitsForTheSavedGrant(t *testing.T) {
 
 func TestAcceptedRetryAsksAgainOnceTheWaitPasses(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		g := newGrants(t, &grantStore{}, nil)
+		g := newGrants(t, newGrantStore(t), nil)
 		ctx := catalog.ContextWithConnectAccepted(asPerson(t.Context(), alice.Subject, false))
 		start := time.Now()
 		_, err := g.Grant().Token(ctx)
@@ -224,7 +232,7 @@ func TestAcceptedRetryAsksAgainOnceTheWaitPasses(t *testing.T) {
 
 func TestAcceptedRetryWaitsForTheGrantThatReplacesARefusedOne(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		store := &grantStore{}
+		store := newGrantStore(t)
 		store.save(aliceKey, "ghu-revoked")
 		g := newGrants(t, store, nil)
 		person := asPerson(t.Context(), alice.Subject, false)
@@ -250,7 +258,7 @@ func TestNegativeWaitDoesNotWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		g, err := NewGitHubGrants(GitHubGrantsConfig{ClientID: "Iv1.client", ClientSecretFile: "/secret", App: "skills-app", Wait: -1})
 		require.NoError(t, err)
-		g.runtime.Store(&grantRuntime{server: subjects{}, grants: &grantStore{}, store: &grantStore{}, flow: connectLinks{}})
+		g.runtime.Store(&grantRuntime{server: subjects{}, grants: newGrantStore(t), store: newGrantStore(t), flow: connectLinks{}})
 		start := time.Now()
 		_, err = g.Grant().Token(catalog.ContextWithConnectAccepted(asPerson(t.Context(), alice.Subject, false)))
 		requireAsked(t, err)
@@ -262,7 +270,7 @@ func TestNegativeWaitDoesNotWait(t *testing.T) {
 func TestFirstCallDoesNotWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
-		_, err := newGrants(t, &grantStore{}, nil).Grant().Token(asPerson(t.Context(), alice.Subject, false))
+		_, err := newGrants(t, newGrantStore(t), nil).Grant().Token(asPerson(t.Context(), alice.Subject, false))
 		requireAsked(t, err)
 		require.Zero(t, time.Since(start))
 	})
@@ -321,4 +329,61 @@ func TestServerRefusesGitHubGrantsWithoutOAuth(t *testing.T) {
 	svc := catalog.New(catalogtest.Lister{}, &catalogtest.Pinner{})
 	_, err = New(Config{Addr: "127.0.0.1:0", GitHubGrants: own}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test", nil, nil), quiet())
 	require.Error(t, err)
+}
+
+func TestAcceptedRetryWaitsInsteadOfReadingMustersRefusedGrant(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		musterCalls := 0
+		fallback := &catalog.GitHubGrant{App: "skills-app", Token: func(context.Context) (catalog.UserToken, error) {
+			musterCalls++
+			return catalog.UserToken{Value: "ghu-revoked-muster"}, nil
+		}}
+		store := newGrantStore(t)
+		g := newGrants(t, store, fallback)
+		person := asPerson(t.Context(), alice.Subject, false)
+
+		token, err := g.Grant().Token(person)
+		require.NoError(t, err)
+		require.Equal(t, "ghu-revoked-muster", token.Value)
+		requireAsked(t, token.Refused(person))
+
+		go func() {
+			time.Sleep(5 * time.Second)
+			store.save(aliceKey, "ghu-alice")
+			g.saved.notify(context.Background(), aliceKey)
+		}()
+		start := time.Now()
+		token, err = g.Grant().Token(catalog.ContextWithConnectAccepted(person))
+		require.NoError(t, err)
+		require.Equal(t, "ghu-alice", token.Value)
+		require.Equal(t, 5*time.Second, time.Since(start))
+		require.Equal(t, 1, musterCalls, "an accepted retry does not read muster's grant")
+	})
+}
+
+func TestAcceptedRetryAsksAgainWithoutMustersGrantOnceTheWaitPasses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fallback := &catalog.GitHubGrant{App: "skills-app", Token: func(context.Context) (catalog.UserToken, error) {
+			t.Error("an accepted retry does not read muster's grant")
+			return catalog.UserToken{Value: "ghu-revoked-muster"}, nil
+		}}
+		start := time.Now()
+		_, err := newGrants(t, newGrantStore(t), fallback).Grant().Token(catalog.ContextWithConnectAccepted(asPerson(t.Context(), alice.Subject, false)))
+		requireAsked(t, err)
+		require.Equal(t, DefaultGrantWait, time.Since(start))
+	})
+}
+
+func TestRefusalKeepsTheGrantSavedSince(t *testing.T) {
+	store := newGrantStore(t)
+	store.save(aliceKey, "ghu-old")
+	g := newGrants(t, store, nil)
+	person := asPerson(t.Context(), alice.Subject, false)
+
+	token, err := g.Grant().Token(person)
+	require.NoError(t, err)
+	require.Equal(t, "ghu-old", token.Value)
+	store.save(aliceKey, "ghu-new")
+	requireAsked(t, token.Refused(person))
+	require.Equal(t, "ghu-new", store.has(t, aliceKey), "a refusal of the old token keeps the grant saved since")
 }

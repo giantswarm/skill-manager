@@ -97,7 +97,8 @@ type grantRuntime struct {
 		Token(context.Context, thirdparty.GrantKey) (*oauth2.Token, error)
 	}
 	store interface {
-		Delete(context.Context, thirdparty.GrantKey) error
+		Get(context.Context, thirdparty.GrantKey) ([]byte, error)
+		CompareAndDelete(ctx context.Context, key thirdparty.GrantKey, expected []byte) (bool, error)
 	}
 	flow interface {
 		URL(thirdparty.GrantKey) (string, error)
@@ -192,8 +193,9 @@ func (g *GitHubGrants) bind(o *oauthRuntime, issuer string, mux *http.ServeMux) 
 
 // token is the caller's user token: skill-manager's own grant, then muster's
 // during the overlap, else a connect URL to ask with. A call retried after
-// the person accepted the connect URL's elicitation waits for the grant
-// first. An agent acting for the person is refused before any lookup.
+// the person accepted the connect URL's elicitation reads only the own grant,
+// waiting for it, since muster's token is the one that was refused or missing.
+// An agent acting for the person is refused before any lookup.
 func (g *GitHubGrants) token(ctx context.Context) (catalog.UserToken, error) {
 	runtime := g.runtime.Load()
 	if runtime == nil {
@@ -216,20 +218,21 @@ func (g *GitHubGrants) token(ctx context.Context) (catalog.UserToken, error) {
 	}
 	key := thirdparty.GrantKey{Owner: owner, Client: githubRegistration}
 
+	accepted := catalog.ConnectAccepted(ctx)
 	var saved <-chan struct{}
-	if catalog.ConnectAccepted(ctx) && g.config.Wait > 0 {
+	if accepted && g.config.Wait > 0 {
 		var stop func()
 		saved, stop = g.saved.watch(key)
 		defer stop()
 	}
-	value, connectURL, err := g.own(ctx, runtime, key)
+	token, connectURL, err := g.own(ctx, runtime, key)
 	switch {
 	case err != nil:
 		return catalog.UserToken{}, err
-	case value != "":
-		return catalog.UserToken{Value: value, Refused: g.discard(runtime, key)}, nil
+	case token.Value != "":
+		return token, nil
 	}
-	if g.config.Fallback != nil {
+	if g.config.Fallback != nil && !accepted {
 		token, err := g.config.Fallback.Token(ctx)
 		switch _, missing := errors.AsType[*catalog.ErrGrantRequired](err); {
 		case err == nil:
@@ -240,41 +243,47 @@ func (g *GitHubGrants) token(ctx context.Context) (catalog.UserToken, error) {
 		}
 	}
 	if saved != nil && g.wait(ctx, saved) {
-		value, next, err := g.own(ctx, runtime, key)
-		if err != nil {
-			return catalog.UserToken{}, err
-		}
-		if value != "" {
-			return catalog.UserToken{Value: value, Refused: g.discard(runtime, key)}, nil
+		token, next, err := g.own(ctx, runtime, key)
+		if err != nil || token.Value != "" {
+			return token, err
 		}
 		connectURL = next
 	}
 	return catalog.UserToken{}, g.ask(connectURL)
 }
 
-// own is the access token of the caller's stored grant, or the connect URL
-// to ask with when there is none.
-func (g *GitHubGrants) own(ctx context.Context, runtime *grantRuntime, key thirdparty.GrantKey) (value, connectURL string, err error) {
+// own is the caller's stored grant as a user token, or the connect URL to ask
+// with when there is none. The sealed grant is read before its token, so the
+// grant a refusal drops is the one the token came from or an older one.
+func (g *GitHubGrants) own(ctx context.Context, runtime *grantRuntime, key thirdparty.GrantKey) (catalog.UserToken, string, error) {
+	sealed, err := runtime.store.Get(ctx, key)
+	if err != nil && !errors.Is(err, thirdparty.ErrGrantNotFound) {
+		g.log.WarnContext(ctx, "reading the GitHub grant failed", slog.Any("error", err))
+		return catalog.UserToken{}, "", errors.New("GitHub authorization is unavailable")
+	}
 	token, err := runtime.grants.Token(ctx, key)
 	if err == nil {
-		return token.AccessToken, "", nil
+		return catalog.UserToken{Value: token.AccessToken, Refused: g.discard(runtime, key, sealed)}, "", nil
 	}
 	if required, missing := errors.AsType[*thirdparty.AuthorizationRequiredError](err); missing {
-		return "", required.ConnectURL, nil
+		return catalog.UserToken{}, required.ConnectURL, nil
 	}
 	g.log.WarnContext(ctx, "reading the GitHub grant failed", slog.Any("error", err))
-	return "", "", errors.New("GitHub authorization is unavailable")
+	return catalog.UserToken{}, "", errors.New("GitHub authorization is unavailable")
 }
 
 // discard is the answer to GitHub refusing the stored grant's access token
-// (401, RFC 6750 section 3.1 invalid_token): the grant is dropped, so a call
-// retried after the person accepted the new connect URL waits for the new
-// grant instead of reading the refused one again.
-func (g *GitHubGrants) discard(runtime *grantRuntime, key thirdparty.GrantKey) func(context.Context) error {
+// (401, RFC 6750 section 3.1 invalid_token): the grant is dropped while the
+// store still holds sealed, so a call retried after the person accepted the
+// new connect URL waits for the new grant instead of reading the refused one
+// again, and a grant saved since is kept.
+func (g *GitHubGrants) discard(runtime *grantRuntime, key thirdparty.GrantKey, sealed []byte) func(context.Context) error {
 	reask := g.reask(runtime, key)
 	return func(ctx context.Context) error {
-		if err := runtime.store.Delete(ctx, key); err != nil {
-			g.log.WarnContext(ctx, "dropping the GitHub grant GitHub refused failed", slog.Any("error", err))
+		if sealed != nil {
+			if _, err := runtime.store.CompareAndDelete(ctx, key, sealed); err != nil {
+				g.log.WarnContext(ctx, "dropping the GitHub grant GitHub refused failed", slog.Any("error", err))
+			}
 		}
 		return reask(ctx)
 	}

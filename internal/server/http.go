@@ -100,11 +100,7 @@ func New(cfg Config, rest *api.REST, mcpSrv *mcpserver.MCPServer, log *slog.Logg
 	mux.Handle(api.Prefix+"/", guarded)
 
 	if mcpSrv != nil {
-		// Stateless: every request stands alone, so any replica answers it.
-		s.mcp = mcpserver.NewStreamableHTTPServer(mcpSrv,
-			mcpserver.WithEndpointPath(cfg.MCPPath),
-			mcpserver.WithStateLess(true),
-			mcpserver.WithAllowedHosts(cfg.Origins.AllowedHosts...))
+		s.mcp = mcpserver.NewStreamableHTTPServer(mcpSrv, s.mcpSessions(cfg)...)
 		protected, err := httpx.ProtectOriginWith(s.guardMCP(s.mcp), cfg.Origins)
 		if err != nil {
 			return nil, fmt.Errorf("MCP origin policy: %w", err)
@@ -123,6 +119,29 @@ func New(cfg Config, rest *api.REST, mcpSrv *mcpserver.MCPServer, log *slog.Logg
 	}
 	return s, nil
 }
+
+// mcpSessions is how the MCP endpoint keeps sessions. A 2026-07-28 request
+// always stands alone. Without skill-manager's GitHub grants a 2025-11-25
+// session is stateless too, so any replica answers it. With them, a
+// 2025-11-25 session keeps the capabilities its initialize declared, among
+// them URL mode elicitation, which the connect URL needs; the session is
+// bound to its caller and lives on the replica that holds the grants.
+func (s *Server) mcpSessions(cfg Config) []mcpserver.StreamableHTTPOption {
+	options := []mcpserver.StreamableHTTPOption{
+		mcpserver.WithEndpointPath(cfg.MCPPath),
+		mcpserver.WithAllowedHosts(cfg.Origins.AllowedHosts...),
+	}
+	if cfg.GitHubGrants == nil {
+		return append(options, mcpserver.WithStateLess(true))
+	}
+	return append(options,
+		mcpserver.WithStateful(true),
+		mcpserver.WithSessionOwner(s.oauth.sessionOwner),
+		mcpserver.WithSessionIdleTTL(mcpSessionIdleTTL))
+}
+
+// mcpSessionIdleTTL is how long a 2025-11-25 session no request used is kept.
+const mcpSessionIdleTTL = time.Hour
 
 // traced opens a server span per request, joined to an inbound traceparent,
 // named after the matched route so the name stays low-cardinality. Probes
