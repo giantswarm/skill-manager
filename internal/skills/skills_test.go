@@ -478,13 +478,14 @@ func TestRequireReadableAsAsksGitHubAsThePerson(t *testing.T) {
 	}
 
 	before := *hits
-	require.NoError(t, r.RequireReadableAs(ctx, private, "ghu-alice"))
 	require.ErrorIs(t, r.RequireReadableAs(ctx, private, "ghu-bob"), ErrNotReadable)
-	assert.Equal(t, before, *hits, "answers are cached per token")
+	assert.Equal(t, before, *hits, "a refusal is cached per token")
+	require.NoError(t, r.RequireReadableAs(ctx, private, "ghu-alice"))
+	assert.Equal(t, before+1, *hits, "access is asked each call, so a revoked grant shows on the next one")
 	require.ErrorIs(t, r.RequireReadableAs(ctx, private, "ghu-dave"), ErrUserTokenRefused)
-	assert.Equal(t, before+1, *hits, "a refused token is asked again")
+	assert.Equal(t, before+2, *hits, "a refused token is asked again")
 	require.ErrorIs(t, r.RequireReadableAs(ctx, private, "ghu-frank"), ErrUpstream)
-	assert.Equal(t, before+2, *hits, "a rate limit is asked again")
+	assert.Equal(t, before+3, *hits, "a rate limit is asked again")
 }
 
 // A public repository is readable without asking GitHub as the person.
