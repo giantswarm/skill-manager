@@ -87,18 +87,15 @@ type GitHubGrants struct {
 }
 
 // grantRuntime is what the grants need of the OAuth runtime: who the caller
-// is, their stored grant, a way to drop one GitHub refused and a connect URL
-// for them.
+// is, their stored grant, which DeleteInvalid drops once GitHub answers its
+// token with invalid_token, and a connect URL for them.
 type grantRuntime struct {
 	server interface {
 		SubjectIdentifier(*providers.UserInfo) (providers.SubjectIdentifier, error)
 	}
 	grants interface {
 		Token(context.Context, thirdparty.GrantKey) (*oauth2.Token, error)
-	}
-	store interface {
-		Get(context.Context, thirdparty.GrantKey) ([]byte, error)
-		CompareAndDelete(ctx context.Context, key thirdparty.GrantKey, expected []byte) (bool, error)
+		DeleteInvalid(ctx context.Context, key thirdparty.GrantKey, accessToken string) (bool, error)
 	}
 	flow interface {
 		URL(thirdparty.GrantKey) (string, error)
@@ -168,9 +165,8 @@ func (g *GitHubGrants) bind(o *oauthRuntime, issuer string, mux *http.ServeMux) 
 		return err
 	}
 	backend := memory.New(memory.WithLogger(g.log))
-	store := backend.ThirdPartyGrantStore()
 	grants, err := thirdparty.NewGrants(thirdparty.GrantsConfig{
-		Store:               store,
+		Store:               backend.ThirdPartyGrantStore(),
 		KeyRing:             grantRing,
 		ClientRegistrations: []thirdparty.ClientRegistration{{Name: githubRegistration, Provider: provider, DisplayName: "GitHub"}},
 		Auditor:             auditor,
@@ -187,7 +183,7 @@ func (g *GitHubGrants) bind(o *oauthRuntime, issuer string, mux *http.ServeMux) 
 	}
 	mux.Handle(ConnectPath, flow.Handler(grants))
 	mux.Handle(RedirectionPath, flow.RedirectionHandler(grants))
-	g.runtime.Store(&grantRuntime{server: o.server, grants: grants, store: store, flow: flow})
+	g.runtime.Store(&grantRuntime{server: o.server, grants: grants, flow: flow})
 	return nil
 }
 
@@ -253,17 +249,11 @@ func (g *GitHubGrants) token(ctx context.Context) (catalog.UserToken, error) {
 }
 
 // own is the caller's stored grant as a user token, or the connect URL to ask
-// with when there is none. The sealed grant is read before its token, so the
-// grant a refusal drops is the one the token came from or an older one.
+// with when there is none.
 func (g *GitHubGrants) own(ctx context.Context, runtime *grantRuntime, key thirdparty.GrantKey) (catalog.UserToken, string, error) {
-	sealed, err := runtime.store.Get(ctx, key)
-	if err != nil && !errors.Is(err, thirdparty.ErrGrantNotFound) {
-		g.log.WarnContext(ctx, "reading the GitHub grant failed", slog.Any("error", err))
-		return catalog.UserToken{}, "", errors.New("GitHub authorization is unavailable")
-	}
 	token, err := runtime.grants.Token(ctx, key)
 	if err == nil {
-		return catalog.UserToken{Value: token.AccessToken, Refused: g.discard(runtime, key, sealed)}, "", nil
+		return catalog.UserToken{Value: token.AccessToken, Refused: g.discard(runtime, key, token.AccessToken)}, "", nil
 	}
 	if required, missing := errors.AsType[*thirdparty.AuthorizationRequiredError](err); missing {
 		return catalog.UserToken{}, required.ConnectURL, nil
@@ -273,17 +263,15 @@ func (g *GitHubGrants) own(ctx context.Context, runtime *grantRuntime, key third
 }
 
 // discard is the answer to GitHub refusing the stored grant's access token
-// (401, RFC 6750 section 3.1 invalid_token): the grant is dropped while the
-// store still holds sealed, so a call retried after the person accepted the
-// new connect URL waits for the new grant instead of reading the refused one
+// (401, RFC 6750 section 3.1 invalid_token): the grant is dropped while it
+// still holds that token, so a call retried after the person accepted the new
+// connect URL waits for the new grant instead of reading the refused one
 // again, and a grant saved since is kept.
-func (g *GitHubGrants) discard(runtime *grantRuntime, key thirdparty.GrantKey, sealed []byte) func(context.Context) error {
+func (g *GitHubGrants) discard(runtime *grantRuntime, key thirdparty.GrantKey, accessToken string) func(context.Context) error {
 	reask := g.reask(runtime, key)
 	return func(ctx context.Context) error {
-		if sealed != nil {
-			if _, err := runtime.store.CompareAndDelete(ctx, key, sealed); err != nil {
-				g.log.WarnContext(ctx, "dropping the GitHub grant GitHub refused failed", slog.Any("error", err))
-			}
+		if _, err := runtime.grants.DeleteInvalid(ctx, key, accessToken); err != nil {
+			g.log.WarnContext(ctx, "dropping the GitHub grant GitHub refused failed", slog.Any("error", err))
 		}
 		return reask(ctx)
 	}

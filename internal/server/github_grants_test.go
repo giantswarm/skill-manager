@@ -74,6 +74,12 @@ func (s *grantStore) Token(ctx context.Context, key thirdparty.GrantKey) (*oauth
 	return &oauth2.Token{AccessToken: string(sealed)}, nil
 }
 
+// DeleteInvalid deletes key's grant while it still holds accessToken, as
+// thirdparty.Grants does.
+func (s *grantStore) DeleteInvalid(ctx context.Context, key thirdparty.GrantKey, accessToken string) (bool, error) {
+	return s.CompareAndDelete(ctx, key, []byte(accessToken))
+}
+
 func (s *grantStore) has(t *testing.T, key thirdparty.GrantKey) string {
 	t.Helper()
 	sealed, err := s.Get(context.Background(), key)
@@ -102,7 +108,7 @@ func newGrants(t *testing.T, store *grantStore, fallback *catalog.GitHubGrant) *
 	t.Helper()
 	g, err := NewGitHubGrants(GitHubGrantsConfig{ClientID: "Iv1.client", ClientSecretFile: "/secret", App: "skills-app", Fallback: fallback})
 	require.NoError(t, err)
-	g.runtime.Store(&grantRuntime{server: subjects{}, grants: store, store: store, flow: connectLinks{}})
+	g.runtime.Store(&grantRuntime{server: subjects{}, grants: store, flow: connectLinks{}})
 	return g
 }
 
@@ -258,7 +264,7 @@ func TestNegativeWaitDoesNotWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		g, err := NewGitHubGrants(GitHubGrantsConfig{ClientID: "Iv1.client", ClientSecretFile: "/secret", App: "skills-app", Wait: -1})
 		require.NoError(t, err)
-		g.runtime.Store(&grantRuntime{server: subjects{}, grants: newGrantStore(t), store: newGrantStore(t), flow: connectLinks{}})
+		g.runtime.Store(&grantRuntime{server: subjects{}, grants: newGrantStore(t), flow: connectLinks{}})
 		start := time.Now()
 		_, err = g.Grant().Token(catalog.ContextWithConnectAccepted(asPerson(t.Context(), alice.Subject, false)))
 		requireAsked(t, err)
