@@ -75,9 +75,11 @@ spec:
             {{- end }}
             {{- end }}
             {{- end }}
-            {{- if include "skill-manager.githubGrant" . }}
-            - --github-grant-client-id={{ .Values.github.grant.clientID }}
-            - --github-grant-client-secret-file=/etc/skill-manager/github-grant/client-secret
+            {{- if include "skill-manager.githubOAuthClient" . }}
+            - --github-oauth-client-id={{ .Values.github.oauthClient.clientID }}
+            - --github-oauth-client-secret-file=/etc/skill-manager/github-oauth-client/client-secret
+            {{- /* The retried call's wait ends before muster's call timeout does. */}}
+            - --github-grant-wait={{ max 0 (sub (int (.Values.muster.mcpServer.timeout | default 30)) 10) }}s
             {{- end }}
             {{- if .Values.logging.verbose }}
             - --verbose
@@ -296,9 +298,9 @@ spec:
               readOnly: true
             {{- end }}
             {{- end }}
-            {{- if include "skill-manager.githubGrant" . }}
-            - name: github-grant
-              mountPath: /etc/skill-manager/github-grant
+            {{- if include "skill-manager.githubOAuthClient" . }}
+            - name: github-oauth-client
+              mountPath: /etc/skill-manager/github-oauth-client
               readOnly: true
             {{- end }}
             {{- if .Values.oauth.encryptionKey.secretKeyRef.name }}
@@ -360,10 +362,10 @@ spec:
         {{- end }}
         {{- end }}
         {{- end }}
-        {{- if include "skill-manager.githubGrant" . }}
-        - name: github-grant
+        {{- if include "skill-manager.githubOAuthClient" . }}
+        - name: github-oauth-client
           secret:
-            secretName: {{ .Values.github.grant.existingSecret }}
+            secretName: {{ .Values.github.oauthClient.existingSecret }}
             defaultMode: 0440
             items:
               - key: client-secret

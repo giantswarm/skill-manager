@@ -57,7 +57,21 @@ func (s *grantStore) Token(_ context.Context, key thirdparty.GrantKey) (*oauth2.
 	if token, ok := s.tokens[key]; ok {
 		return &oauth2.Token{AccessToken: token}, nil
 	}
-	return nil, &thirdparty.AuthorizationRequiredError{ConnectURL: "https://skill-manager.example/connect/github?link=1"}
+	return nil, &thirdparty.AuthorizationRequiredError{ConnectURL: "https://skill-manager.example/connect/github?for=" + key.Owner.Subject}
+}
+
+func (s *grantStore) Delete(_ context.Context, key thirdparty.GrantKey) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.tokens, key)
+	return nil
+}
+
+func (s *grantStore) has(key thirdparty.GrantKey) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.tokens[key]
+	return ok
 }
 
 func (s *grantStore) save(key thirdparty.GrantKey, token string) {
@@ -77,11 +91,11 @@ func (connectLinks) URL(key thirdparty.GrantKey) (string, error) {
 
 var aliceKey = thirdparty.GrantKey{Owner: alice, Client: githubRegistration}
 
-func newOwnGrant(t *testing.T, store *grantStore, fallback *catalog.GitHubGrant) *OwnGitHubGrant {
+func newGrants(t *testing.T, store *grantStore, fallback *catalog.GitHubGrant) *GitHubGrants {
 	t.Helper()
-	g, err := NewOwnGitHubGrant(GitHubGrantConfig{ClientID: "Iv1.client", ClientSecretFile: "/secret", App: "skills-app", Fallback: fallback})
+	g, err := NewGitHubGrants(GitHubGrantsConfig{ClientID: "Iv1.client", ClientSecretFile: "/secret", App: "skills-app", Fallback: fallback})
 	require.NoError(t, err)
-	g.runtime.Store(&grantRuntime{server: subjects{}, grants: store, flow: connectLinks{}})
+	g.runtime.Store(&grantRuntime{server: subjects{}, grants: store, store: store, flow: connectLinks{}})
 	return g
 }
 
@@ -100,23 +114,24 @@ func requireAsked(t *testing.T, err error) {
 	require.NotContains(t, grant.Reason, grant.ConnectURL, "the connect URL never reaches a tool result")
 }
 
-func TestOwnGrantIsTheStoredGrantOfTheCaller(t *testing.T) {
+func TestGrantsIsTheStoredGrantOfTheCaller(t *testing.T) {
 	store := &grantStore{}
 	store.save(aliceKey, "ghu-alice")
-	g := newOwnGrant(t, store, nil)
+	g := newGrants(t, store, nil)
 
 	token, err := g.Grant().Token(asPerson(t.Context(), alice.Subject, false))
 	require.NoError(t, err)
 	require.Equal(t, "ghu-alice", token.Value)
 	requireAsked(t, token.Refused(t.Context()))
+	require.False(t, store.has(aliceKey), "the grant GitHub refused is dropped")
 }
 
-func TestOwnGrantAsksWithTheConnectURLWhenNoneIsStored(t *testing.T) {
-	_, err := newOwnGrant(t, &grantStore{}, nil).Grant().Token(asPerson(t.Context(), alice.Subject, false))
+func TestGrantsAsksWithTheConnectURLWhenNoneIsStored(t *testing.T) {
+	_, err := newGrants(t, &grantStore{}, nil).Grant().Token(asPerson(t.Context(), alice.Subject, false))
 	requireAsked(t, err)
 }
 
-func TestOwnGrantRefusesBeforeAnyLookup(t *testing.T) {
+func TestGrantsRefusesBeforeAnyLookup(t *testing.T) {
 	for name, ctx := range map[string]context.Context{
 		"an agent acting for the person": asPerson(t.Context(), alice.Subject, true),
 		"no identity":                    t.Context(),
@@ -129,14 +144,14 @@ func TestOwnGrantRefusesBeforeAnyLookup(t *testing.T) {
 				t.Fatal("muster's grant is not asked")
 				return catalog.UserToken{}, nil
 			}}
-			_, err := newOwnGrant(t, store, fallback).Grant().Token(ctx)
+			_, err := newGrants(t, store, fallback).Grant().Token(ctx)
 			require.ErrorIs(t, err, catalog.ErrForbidden)
 			require.Zero(t, store.calls)
 		})
 	}
 }
 
-func TestOwnGrantFallsBackToMustersGrant(t *testing.T) {
+func TestGrantsFallsBackToMustersGrant(t *testing.T) {
 	musterToken := func(value string, err error) *catalog.GitHubGrant {
 		return &catalog.GitHubGrant{App: "skills-app", Token: func(context.Context) (catalog.UserToken, error) {
 			return catalog.UserToken{Value: value}, err
@@ -144,34 +159,35 @@ func TestOwnGrantFallsBackToMustersGrant(t *testing.T) {
 	}
 	ctx := asPerson(t.Context(), alice.Subject, false)
 
-	token, err := newOwnGrant(t, &grantStore{}, musterToken("ghu-muster", nil)).Grant().Token(ctx)
+	store := &grantStore{}
+	token, err := newGrants(t, store, musterToken("ghu-muster", nil)).Grant().Token(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "ghu-muster", token.Value)
 	requireAsked(t, token.Refused(ctx))
 
-	_, err = newOwnGrant(t, &grantStore{}, musterToken("", &catalog.ErrGrantRequired{App: "skills-app", Reason: "grant it in muster"})).Grant().Token(ctx)
+	_, err = newGrants(t, &grantStore{}, musterToken("", &catalog.ErrGrantRequired{App: "skills-app", Reason: "grant it in muster"})).Grant().Token(ctx)
 	requireAsked(t, err)
 
-	_, err = newOwnGrant(t, &grantStore{}, musterToken("", errors.New("broker unavailable"))).Grant().Token(ctx)
-	require.EqualError(t, err, "broker unavailable")
+	_, err = newGrants(t, &grantStore{}, musterToken("", errors.New("broker unavailable"))).Grant().Token(ctx)
+	requireAsked(t, err)
 
-	store := &grantStore{}
+	store = &grantStore{}
 	store.save(aliceKey, "ghu-alice")
-	token, err = newOwnGrant(t, store, musterToken("ghu-muster", nil)).Grant().Token(ctx)
+	token, err = newGrants(t, store, musterToken("ghu-muster", nil)).Grant().Token(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "ghu-alice", token.Value, "skill-manager's own grant comes first")
 }
 
-func TestOwnGrantStoreFailureIsNoAsk(t *testing.T) {
+func TestGrantsStoreFailureIsNoAsk(t *testing.T) {
 	store := &grantStore{err: errors.New("sealed record does not open")}
-	_, err := newOwnGrant(t, store, nil).Grant().Token(asPerson(t.Context(), alice.Subject, false))
+	_, err := newGrants(t, store, nil).Grant().Token(asPerson(t.Context(), alice.Subject, false))
 	require.EqualError(t, err, "GitHub authorization is unavailable")
 }
 
 func TestAcceptedRetryWaitsForTheSavedGrant(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := &grantStore{}
-		g := newOwnGrant(t, store, nil)
+		g := newGrants(t, store, nil)
 		ctx := catalog.ContextWithConnectAccepted(asPerson(t.Context(), alice.Subject, false))
 		go func() {
 			time.Sleep(5 * time.Second)
@@ -187,7 +203,7 @@ func TestAcceptedRetryWaitsForTheSavedGrant(t *testing.T) {
 
 func TestAcceptedRetryAsksAgainOnceTheWaitPasses(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		g := newOwnGrant(t, &grantStore{}, nil)
+		g := newGrants(t, &grantStore{}, nil)
 		ctx := catalog.ContextWithConnectAccepted(asPerson(t.Context(), alice.Subject, false))
 		start := time.Now()
 		_, err := g.Grant().Token(ctx)
@@ -206,19 +222,56 @@ func TestAcceptedRetryAsksAgainOnceTheWaitPasses(t *testing.T) {
 	})
 }
 
+func TestAcceptedRetryWaitsForTheGrantThatReplacesARefusedOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &grantStore{}
+		store.save(aliceKey, "ghu-revoked")
+		g := newGrants(t, store, nil)
+		person := asPerson(t.Context(), alice.Subject, false)
+
+		token, err := g.Grant().Token(person)
+		require.NoError(t, err)
+		requireAsked(t, token.Refused(person))
+
+		go func() {
+			time.Sleep(5 * time.Second)
+			store.save(aliceKey, "ghu-alice")
+			g.saved.notify(context.Background(), aliceKey)
+		}()
+		start := time.Now()
+		token, err = g.Grant().Token(catalog.ContextWithConnectAccepted(person))
+		require.NoError(t, err)
+		require.Equal(t, "ghu-alice", token.Value)
+		require.Equal(t, 5*time.Second, time.Since(start))
+	})
+}
+
+func TestNegativeWaitDoesNotWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g, err := NewGitHubGrants(GitHubGrantsConfig{ClientID: "Iv1.client", ClientSecretFile: "/secret", App: "skills-app", Wait: -1})
+		require.NoError(t, err)
+		g.runtime.Store(&grantRuntime{server: subjects{}, grants: &grantStore{}, store: &grantStore{}, flow: connectLinks{}})
+		start := time.Now()
+		_, err = g.Grant().Token(catalog.ContextWithConnectAccepted(asPerson(t.Context(), alice.Subject, false)))
+		requireAsked(t, err)
+		require.Zero(t, time.Since(start))
+		require.Empty(t, g.saved.waiting)
+	})
+}
+
 func TestFirstCallDoesNotWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
-		_, err := newOwnGrant(t, &grantStore{}, nil).Grant().Token(asPerson(t.Context(), alice.Subject, false))
+		_, err := newGrants(t, &grantStore{}, nil).Grant().Token(asPerson(t.Context(), alice.Subject, false))
 		requireAsked(t, err)
 		require.Zero(t, time.Since(start))
 	})
 }
 
-func TestOwnGrantNeedsTheAppsClientCredentials(t *testing.T) {
-	_, err := NewOwnGitHubGrant(GitHubGrantConfig{ClientID: "Iv1.client"})
+func TestGrantsNeedsTheAppsClientCredentials(t *testing.T) {
+	_, err := NewGitHubGrants(GitHubGrantsConfig{ClientID: "Iv1.client"})
 	require.Error(t, err)
-	_, err = NewOwnGitHubGrant(GitHubGrantConfig{ClientSecretFile: "/secret"})
+	_, err = NewGitHubGrants(GitHubGrantsConfig{ClientSecretFile: "/secret"})
 	require.Error(t, err)
 }
 
@@ -239,10 +292,10 @@ func TestServerServesTheConnectFlowOnTheIssuer(t *testing.T) {
 	cfg := OAuthConfig{Settings: oauthSettings(t, environment)}
 	secret := filepath.Join(t.TempDir(), "client-secret")
 	require.NoError(t, os.WriteFile(secret, []byte("app-secret\n"), 0o600))
-	own, err := NewOwnGitHubGrant(GitHubGrantConfig{ClientID: "Iv1.client", ClientSecretFile: secret, App: "skills-app"})
+	own, err := NewGitHubGrants(GitHubGrantsConfig{ClientID: "Iv1.client", ClientSecretFile: secret, App: "skills-app"})
 	require.NoError(t, err)
 	svc := catalog.New(catalogtest.Lister{}, &catalogtest.Pinner{})
-	srv, err := New(Config{Addr: "127.0.0.1:0", OAuth: &cfg, GitHubGrant: own}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test", nil, nil), quiet())
+	srv, err := New(Config{Addr: "127.0.0.1:0", OAuth: &cfg, GitHubGrants: own}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test", nil, nil), quiet())
 	require.NoError(t, err)
 	t.Cleanup(func() { srv.oauth.shutdown(context.Background()) })
 
@@ -262,10 +315,10 @@ func TestServerServesTheConnectFlowOnTheIssuer(t *testing.T) {
 	}
 }
 
-func TestServerRefusesTheOwnGrantWithoutOAuth(t *testing.T) {
-	own, err := NewOwnGitHubGrant(GitHubGrantConfig{ClientID: "Iv1.client", ClientSecretFile: "/secret"})
+func TestServerRefusesGitHubGrantsWithoutOAuth(t *testing.T) {
+	own, err := NewGitHubGrants(GitHubGrantsConfig{ClientID: "Iv1.client", ClientSecretFile: "/secret"})
 	require.NoError(t, err)
 	svc := catalog.New(catalogtest.Lister{}, &catalogtest.Pinner{})
-	_, err = New(Config{Addr: "127.0.0.1:0", GitHubGrant: own}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test", nil, nil), quiet())
+	_, err = New(Config{Addr: "127.0.0.1:0", GitHubGrants: own}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test", nil, nil), quiet())
 	require.Error(t, err)
 }

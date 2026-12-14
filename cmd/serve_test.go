@@ -106,6 +106,32 @@ func TestServeGitHubTokenExchangeOptions(t *testing.T) {
 	assert.ErrorContains(t, err, "--github-token-exchange-endpoint")
 }
 
+// skill-manager's own OAuth client of its GitHub App needs OAuth, which
+// verifies the identity its grants are keyed by, and the App's client secret.
+func TestServeGitHubOAuthClientOptions(t *testing.T) {
+	client := []string{"--github-oauth-client-id=Iv1.skills", "--github-oauth-client-secret-file=/mounted/client-secret"}
+	_, err := parse(t, client...).serverConfig(slog.New(slog.DiscardHandler))
+	assert.ErrorContains(t, err, "--enable-oauth")
+
+	o := parse(t, client...)
+	o.oauthEnabled = true
+	require.NoError(t, validateGitHubOAuthClient(o))
+
+	o = parse(t, "--github-oauth-client-id=Iv1.skills")
+	o.oauthEnabled = true
+	assert.ErrorContains(t, validateGitHubOAuthClient(o), "--github-oauth-client-secret-file")
+
+	_, err = parse(t, "--github-oauth-client-secret-file=/mounted/client-secret").serverConfig(slog.New(slog.DiscardHandler))
+	assert.ErrorContains(t, err, "--github-oauth-client-id")
+}
+
+func TestServeGitHubGrantWait(t *testing.T) {
+	assert.Equal(t, 20*time.Second, parse(t).grantWait)
+	t.Setenv("SKILL_MANAGER_GITHUB_GRANT_WAIT", "15s")
+	assert.Equal(t, 15*time.Second, parse(t).grantWait)
+	assert.Equal(t, 5*time.Second, parse(t, "--github-grant-wait=5s").grantWait)
+}
+
 // The service token reaches the REST guard.
 func TestServeServiceToken(t *testing.T) {
 	dexEnvironment(t)
