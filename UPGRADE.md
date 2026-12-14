@@ -11,7 +11,7 @@ renames each `Next` to its version.
 
 The chart renders its Deployment, OAuth settings, Service, ServiceAccount,
 HTTPRoute, ServiceMonitor, MCPServer and NetworkPolicy with
-[helm-mcp-lib](https://github.com/giantswarm/helm-mcp-lib) 0.8.0, and its
+[helm-mcp-lib](https://github.com/giantswarm/helm-mcp-lib) 0.8.1, and its
 values schema refuses every key below.
 
 | Removed | Use |
