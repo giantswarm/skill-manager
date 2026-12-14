@@ -1,6 +1,7 @@
 # The NetworkPolicy is on by default: ingress from muster, agentgateway and
-# agent-manager in the release namespace, plus the deprecated listed
-# namespaces; metrics from the alloy-metrics scraper; egress to DNS and 443.
+# agent-manager in the release namespace, metrics from the alloy-metrics
+# scraper; egress to DNS and 443, and to Dex and the OTLP collector from
+# their URLs.
 #
 # Run with: make helm-test (helm unittest helm/skill-manager)
 suite: networkpolicy
@@ -10,22 +11,26 @@ release:
   name: skill-manager
   namespace: agent-platform
 tests:
-  - it: admits only the gateway peers by default
+  - it: admits only the gateway peers to the http port by default
     asserts:
       - isKind:
           of: NetworkPolicy
       - equal:
-          path: spec.ingress[0].from
+          path: spec.ingress[0]
           value:
-            - podSelector:
-                matchLabels:
-                  app.kubernetes.io/name: muster
-            - podSelector:
-                matchLabels:
-                  app.kubernetes.io/name: agentgateway
-            - podSelector:
-                matchLabels:
-                  app.kubernetes.io/name: agent-manager
+            from:
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: muster
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: agentgateway
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: agent-manager
+            ports:
+              - port: http
+                protocol: TCP
       - lengthEqual:
           path: spec.ingress
           count: 2
@@ -33,49 +38,79 @@ tests:
   - it: admits the alloy-metrics scraper to the metrics port
     asserts:
       - equal:
-          path: spec.ingress[1].from
+          path: spec.ingress[1]
           value:
-            - namespaceSelector:
-                matchLabels:
-                  kubernetes.io/metadata.name: kube-system
-              podSelector:
-                matchLabels:
-                  app.kubernetes.io/name: alloy
-                  app.kubernetes.io/instance: alloy-metrics
+            from:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: kube-system
+                podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: alloy
+                    app.kubernetes.io/instance: alloy-metrics
+            ports:
+              - port: metrics
+                protocol: TCP
 
   - it: admits nothing without peers
     set:
       networkPolicy:
-        gatewayPeers: []
-      observability:
-        metrics:
-          enabled: false
+        ingress: []
     asserts:
       - isNullOrEmpty:
           path: spec.ingress
 
-  - it: admits the listed namespaces
+  - it: admits an installation's own peers
     set:
       networkPolicy:
-        ingressNamespaces: [muster]
+        ingress:
+          - from:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: muster
     asserts:
-      - contains:
-          path: spec.ingress[0].from
-          content:
-            namespaceSelector:
-              matchLabels:
-                kubernetes.io/metadata.name: muster
+      - equal:
+          path: spec.ingress
+          value:
+            - from:
+                - namespaceSelector:
+                    matchLabels:
+                      kubernetes.io/metadata.name: muster
+
+  - it: opens DNS and 443 everywhere, for GitHub, the OCI registries and an external Dex
+    asserts:
+      - equal:
+          path: spec.egress[0].ports[0]
+          value: {port: 53, protocol: UDP}
+      - equal:
+          path: spec.egress[1]
+          value:
+            to:
+              - ipBlock:
+                  cidr: 0.0.0.0/0
+            ports:
+              - port: 443
+                protocol: TCP
+      - lengthEqual:
+          path: spec.egress
+          count: 2
+
+  - it: renders nothing when disabled
+    set:
+      networkPolicy.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
 
   - it: opens egress to an in-cluster Dex on its own port, from the issuer
     set:
-      oauth:
-        enabled: true
-        existingSecret: platform-oauth
+      oauth.enabled: true
       global:
         domain: example.com
         identity:
           issuerUrl: http://dex.dex.svc.cluster.local:5556/dex
           clientId: platform-client
+          existingSecret: platform-oauth
     asserts:
       - contains:
           path: spec.egress
@@ -92,13 +127,14 @@ tests:
     set:
       oauth:
         enabled: true
-        existingSecret: platform-oauth
-        dex:
-          issuerURL: https://dex.127.0.0.1.nip.io:8443
+        authorizationServer:
+          openIDProvider:
+            issuer: https://dex.127.0.0.1.nip.io:8443
+            client:
+              id: platform-client
+              secretKeyRef: {name: platform-oauth}
       global:
         domain: example.com
-        identity:
-          clientId: platform-client
     asserts:
       - contains:
           path: spec.egress
@@ -109,3 +145,48 @@ tests:
             ports:
               - protocol: TCP
                 port: 8443
+
+  - it: adds no second rule for an external Dex on 443
+    set:
+      oauth.enabled: true
+      global:
+        domain: example.com
+        identity:
+          issuerUrl: https://dex.example.com
+          clientId: platform-client
+          existingSecret: platform-oauth
+    asserts:
+      - lengthEqual:
+          path: spec.egress
+          count: 2
+
+  - it: opens egress to an in-cluster OTLP collector on its port
+    set:
+      observability.otel.endpoint: http://otlp-gateway.kube-system.svc:4317
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: kube-system
+            ports:
+              - protocol: TCP
+                port: 4317
+
+  - it: opens egress to an external OTLP collector on the protocol's default port
+    set:
+      observability.otel:
+        endpoint: https://tempo.example.com
+        protocol: http/protobuf
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            to:
+              - ipBlock:
+                  cidr: 0.0.0.0/0
+            ports:
+              - protocol: TCP
+                port: 4318

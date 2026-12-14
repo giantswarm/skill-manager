@@ -1,0 +1,32 @@
+# The Service and the ServiceAccount: skill-manager calls no Kubernetes API.
+#
+# Run with: make helm-test (helm unittest helm/skill-manager)
+suite: service and serviceaccount
+templates:
+  - templates/service.yaml
+  - templates/serviceaccount.yaml
+release:
+  name: skill-manager
+  namespace: agent-platform
+tests:
+  - it: serves http and metrics
+    template: templates/service.yaml
+    asserts:
+      - equal:
+          path: spec.ports
+          value:
+            - name: http
+              port: 8080
+              targetPort: http
+              protocol: TCP
+            - name: metrics
+              port: 9464
+              targetPort: metrics
+              protocol: TCP
+
+  - it: mounts no ServiceAccount token
+    template: templates/serviceaccount.yaml
+    asserts:
+      - equal:
+          path: automountServiceAccountToken
+          value: false
