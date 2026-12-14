@@ -246,8 +246,8 @@ a client secret.
 */}}
 {{- define "skill-manager.githubTokenExchange" -}}
 {{- $exchange := .Values.github.tokenExchange -}}
-{{- if and .Values.github.enabled (not $exchange.tokenEndpoint) -}}
-{{- fail "github.enabled needs github.tokenExchange: private repositories are checked with the person's grant of the GitHub App, fetched from muster's broker; set github.tokenExchange.tokenEndpoint, audience and existingSecret" -}}
+{{- if and .Values.github.enabled (not $exchange.tokenEndpoint) (not .Values.github.grant.clientID) -}}
+{{- fail "github.enabled needs github.grant or github.tokenExchange: private repositories are checked with the person's grant of the GitHub App; set github.grant.clientID and existingSecret, or github.tokenExchange.tokenEndpoint, audience and existingSecret" -}}
 {{- end -}}
 {{- if $exchange.tokenEndpoint -}}
 {{- if not .Values.github.enabled -}}
@@ -272,4 +272,30 @@ else the one the chart renders from clientSecret.
 */}}
 {{- define "skill-manager.githubTokenExchangeSecretName" -}}
 {{- .Values.github.tokenExchange.existingSecret | default (printf "%s-github-token-exchange" (include "skill-manager.fullname" .)) -}}
+{{- end -}}
+
+{{/*
+skill-manager's own GitHub grant: "true" when github.grant is set, after
+checking what it needs.
+*/}}
+{{- define "skill-manager.githubGrant" -}}
+{{- $grant := .Values.github.grant -}}
+{{- if $grant.clientID -}}
+{{- if not .Values.github.enabled -}}
+{{- fail "github.grant.clientID is set while github.enabled is false: set github.enabled to check private repositories as the person" -}}
+{{- end -}}
+{{- if not (and .Values.oauth.enabled .Values.oauth.authorizationServer.enabled) -}}
+{{- fail "github.grant keys each grant by the caller's verified identity and proves it in the browser with the authorization server's sign-in: set oauth.enabled and oauth.authorizationServer.enabled" -}}
+{{- end -}}
+{{- if not $grant.existingSecret -}}
+{{- fail "github.grant.existingSecret is required with github.grant.clientID" -}}
+{{- end -}}
+{{- if not .Values.oauth.encryptionKey.secretKeyRef.name -}}
+{{- fail "github.grant needs oauth.encryptionKey.secretKeyRef: it seals the grants, the connect flow and the URL elicitations" -}}
+{{- end -}}
+{{- if ne (int .Values.replicaCount) 1 -}}
+{{- fail "github.grant keeps grants in memory: set replicaCount to 1" -}}
+{{- end -}}
+true
+{{- end -}}
 {{- end -}}

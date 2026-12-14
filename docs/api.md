@@ -6,10 +6,10 @@ The MCP tools' semantics over HTTP ([tools.md](tools.md)), on the same port (808
 
 With `oauth.enabled`, every call carries one of:
 
-- the person's Dex ID token as the bearer (the portal, agent-manager, muster): private repositories are refused unless `github.tokenExchange` is set; then, for a private repository only, the person's user token of skill-manager's GitHub App is fetched from muster's RFC 8693 broker and GitHub decides as the person: `GET /repos/{owner}/{repo}` with that token answers `200` (readable) or `404`/`403` (not readable). A public repository never fetches it;
+- the person's Dex ID token as the bearer (the portal, agent-manager, muster): private repositories are refused unless `github.grant` or `github.tokenExchange` is set; then, for a private repository only, the person's user token of skill-manager's GitHub App is taken from the grant skill-manager keeps (`github.grant`), else fetched from muster's RFC 8693 broker, and GitHub decides as the person: `GET /repos/{owner}/{repo}` with that token answers `200` (readable) or `404`/`403` (not readable). A public repository never fetches it;
 - on `POST /v1/resolve` only, the service token (`serviceToken`): the platform's own caller, for agent-manager's `migrate`; no readability check.
 
-Anything else is `401`. Every refusal is a JSON `{"error": "..."}`. A missing GitHub grant is not a bearer problem: it is `403` with `"code": "grant_required"`, `apps: [app]` and `message`, as muster's MCP `grant_required` result names them.
+Anything else is `401`. Every refusal is a JSON `{"error": "..."}`. A missing GitHub grant is not a bearer problem: it is `403` with `"code": "grant_required"`, `apps: [app]` and `message`, as muster's MCP `grant_required` result names them. With `github.grant`, it also carries `connectUrl`: the person opens it in their browser, signs in as themselves and authorizes skill-manager's GitHub App, then calls again. The MCP tools never put that URL in a result: they answer with a URL mode elicitation of it (an `input_required` result under MCP 2026-07-28, `-32042` before), and a 2026-07-28 retry that accepted it waits up to 30 seconds for the grant before asking again.
 
 ## Endpoints
 
@@ -47,7 +47,7 @@ A configured private repository the caller cannot read, or cannot yet (no GitHub
 - The first refused item fails the whole call.
 - A git plugin is answered with `claudeFormat` (a `.claude-plugin/plugin.json` and no root `plugin.json`); `claudeFormat: true` in the request refuses one that is not.
 
-Errors: `{"error": "...", "item": <index>, "list": "skills" | "plugins", "code": "grant_required", "apps": ["..."], "message": "..."}`; `item` and `list` name the refused item, `error` is the cause alone; `code`, `apps` and `message` are set only for a missing grant.
+Errors: `{"error": "...", "item": <index>, "list": "skills" | "plugins", "code": "grant_required", "apps": ["..."], "message": "...", "connectUrl": "..."}`; `item` and `list` name the refused item, `error` is the cause alone; `code`, `apps` and `message` are set only for a missing grant, `connectUrl` only when skill-manager keeps the grant.
 
 | Status | When |
 |---|---|

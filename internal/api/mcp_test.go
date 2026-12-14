@@ -22,7 +22,7 @@ import (
 // whether it is an error result.
 func callTool(t *testing.T, svc *catalog.Service, name string, args map[string]any) (string, bool) {
 	t.Helper()
-	srv := NewMCPServer(svc, "test")
+	srv := NewMCPServer(svc, "test", nil, nil)
 	raw, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}})
 	require.NoError(t, err)
 	out, err := json.Marshal(srv.HandleMessage(t.Context(), raw))
@@ -102,7 +102,7 @@ func TestMCPResolveSkillsRefusesUnknownFields(t *testing.T) {
 // The server advertises the Giant Swarm logo as its icon, which muster shows
 // as the connector's icon.
 func TestMCPServerAdvertisesGiantSwarmIcon(t *testing.T) {
-	srv := NewMCPServer(newCatalog(), "test")
+	srv := NewMCPServer(newCatalog(), "test", nil, nil)
 	raw, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{
 		"protocolVersion": mcp.LATEST_PROTOCOL_VERSION,
 		"capabilities":    map[string]any{},
@@ -149,4 +149,10 @@ func TestRESTMissingGrantIsForbiddenAndNamesTheApp(t *testing.T) {
 	require.Equal(t, []any{"skill-manager-app"}, body["apps"])
 	require.Equal(t, "grant it", body["message"])
 	require.NotContains(t, body, "grantRequired", "grantRequired is the listings' shape")
+	require.NotContains(t, body, "connectUrl", "muster holds the grant")
+
+	recorder = httptest.NewRecorder()
+	(&REST{log: slog.New(slog.DiscardHandler)}).writeError(recorder, &catalog.ErrGrantRequired{App: "github", Reason: "connect GitHub", ConnectURL: "https://skill-manager.example/connect/github?link=x"})
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &body))
+	require.Equal(t, "https://skill-manager.example/connect/github?link=x", body["connectUrl"], "skill-manager holds the grant")
 }

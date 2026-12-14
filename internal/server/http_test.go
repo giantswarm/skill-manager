@@ -22,7 +22,7 @@ import (
 // trust boundary.
 func TestServerMountsHealthRESTAndMCP(t *testing.T) {
 	svc := catalog.New(catalogtest.Lister{}, &catalogtest.Pinner{})
-	srv, err := New(Config{Addr: "127.0.0.1:0"}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test"), quiet())
+	srv, err := New(Config{Addr: "127.0.0.1:0"}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test", nil, nil), quiet())
 	require.NoError(t, err)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
@@ -72,7 +72,7 @@ func TestShutdownClosesOpenMCPStreams(t *testing.T) {
 	addr := l.Addr().String()
 	require.NoError(t, l.Close())
 	svc := catalog.New(catalogtest.Lister{}, &catalogtest.Pinner{})
-	srv, err := New(Config{Addr: addr}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test"), quiet())
+	srv, err := New(Config{Addr: addr}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test", nil, nil), quiet())
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -122,7 +122,7 @@ func TestMCPOriginPolicy(t *testing.T) {
 	srv, err := New(Config{Addr: "127.0.0.1:0", Origins: httpx.OriginPolicy{
 		AllowedHosts:   []string{"skills.example.com"},
 		TrustedOrigins: []string{"https://portal.example.com"},
-	}}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test"), quiet())
+	}}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test", nil, nil), quiet())
 	require.NoError(t, err)
 	for name, tc := range map[string]struct {
 		host, origin string
@@ -150,7 +150,7 @@ func TestMCPOriginPolicy(t *testing.T) {
 		})
 	}
 	require.Error(t, func() error {
-		_, err := New(Config{Origins: httpx.OriginPolicy{TrustedOrigins: []string{"portal.example.com"}}}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test"), quiet())
+		_, err := New(Config{Origins: httpx.OriginPolicy{TrustedOrigins: []string{"portal.example.com"}}}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test", nil, nil), quiet())
 		return err
 	}(), "a trusted origin without a scheme is refused")
 }
@@ -159,7 +159,7 @@ func TestMCPOriginPolicy(t *testing.T) {
 // replica answers the next request.
 func TestMCPIsStateless(t *testing.T) {
 	svc := catalog.New(catalogtest.Lister{}, &catalogtest.Pinner{})
-	srv, err := New(Config{Addr: "127.0.0.1:0"}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test"), quiet())
+	srv, err := New(Config{Addr: "127.0.0.1:0"}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test", nil, nil), quiet())
 	require.NoError(t, err)
 	body := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}`
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/mcp", strings.NewReader(body))

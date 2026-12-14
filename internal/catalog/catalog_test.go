@@ -257,17 +257,18 @@ func TestResolveChecksAGivenCommit(t *testing.T) {
 // grantUser is the person's grant fetched on demand: token is what the
 // exchange releases, "" a grant_required refusal; calls counts the fetches.
 type grantUser struct {
-	token string
-	calls int
+	token   string
+	calls   int
+	refused func(context.Context) error
 }
 
 func (g *grantUser) grant() GitHubGrant {
-	return GitHubGrant{App: "skill-manager-app", Token: func(context.Context) (string, error) {
+	return GitHubGrant{App: "skill-manager-app", Token: func(context.Context) (UserToken, error) {
 		g.calls++
 		if g.token == "" {
-			return "", &ErrGrantRequired{App: "skill-manager-app", Reason: "grant it"}
+			return UserToken{}, &ErrGrantRequired{App: "skill-manager-app", Reason: "grant it"}
 		}
-		return g.token, nil
+		return UserToken{Value: g.token, Refused: g.refused}, nil
 	}}
 }
 
@@ -353,6 +354,15 @@ func TestPinningAPrivateRepositoryAsksForTheGrant(t *testing.T) {
 	grant, ok = errors.AsType[*ErrGrantRequired](err)
 	require.True(t, ok, "a grant GitHub refuses is asked for again: %v", err)
 	assert.Equal(t, "skill-manager-app", grant.App)
+
+	user.refused = func(context.Context) error {
+		return &ErrGrantRequired{App: "skill-manager-app", Reason: "connect GitHub", ConnectURL: "https://skill-manager.example/connect/github?link=x"}
+	}
+	_, err = svc.Resolve(t.Context(), request)
+	grant, ok = errors.AsType[*ErrGrantRequired](err)
+	require.True(t, ok, "%v", err)
+	assert.Equal(t, "https://skill-manager.example/connect/github?link=x", grant.ConnectURL, "the grant's holder asks again")
+	user.refused = nil
 
 	user.token = "ghu-bob"
 	_, err = svc.Resolve(t.Context(), request)

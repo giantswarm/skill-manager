@@ -12,9 +12,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/giantswarm/mcp-oauth/oauthconfig"
 	"github.com/giantswarm/mcp-toolkit/httpx"
 	"github.com/giantswarm/mcp-toolkit/telemetry/metrics"
 	"github.com/giantswarm/mcp-toolkit/telemetry/tracing"
+	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
@@ -37,6 +39,9 @@ type serveOptions struct {
 	appID        string
 	appInstall   string
 	appKeyFile   string
+
+	grantClientID         string
+	grantClientSecretFile string
 
 	githubExchangeEndpoint   string
 	githubExchangeClient     string
@@ -105,6 +110,8 @@ environment variable named next to it; flags win over the environment.`,
 	f.StringVar(&o.appID, "github-app-id", envOr("SKILL_MANAGER_GITHUB_APP_ID", ""), "ID of the read-only GitHub App skills are read with: installation tokens at the App's rate limit (SKILL_MANAGER_GITHUB_APP_ID)")
 	f.StringVar(&o.appInstall, "github-app-installation-id", envOr("SKILL_MANAGER_GITHUB_APP_INSTALLATION_ID", ""), "Installation ID of that App (SKILL_MANAGER_GITHUB_APP_INSTALLATION_ID)")
 	f.StringVar(&o.appKeyFile, "github-app-private-key-file", envOr("SKILL_MANAGER_GITHUB_APP_PRIVATE_KEY_FILE", ""), "PEM private key file of that App (SKILL_MANAGER_GITHUB_APP_PRIVATE_KEY_FILE)")
+	f.StringVar(&o.grantClientID, "github-grant-client-id", envOr("SKILL_MANAGER_GITHUB_GRANT_CLIENT_ID", ""), "Client ID of skill-manager's own GitHub App, whose grant each person gives skill-manager at its connect URL (<OAuth issuer>"+server.ConnectPath+"; register <OAuth issuer>"+server.RedirectionPath+" as the App's callback URL) when a private repository needs it; GitHub then decides, as the person, whether they can read it. Grants are kept in memory: one replica. Needs --enable-oauth, the authorization server and OAUTH_ENCRYPTION_KEY (SKILL_MANAGER_GITHUB_GRANT_CLIENT_ID)")
+	f.StringVar(&o.grantClientSecretFile, "github-grant-client-secret-file", envOr("SKILL_MANAGER_GITHUB_GRANT_CLIENT_SECRET_FILE", ""), "Mounted client secret file of that App (SKILL_MANAGER_GITHUB_GRANT_CLIENT_SECRET_FILE)")
 	f.StringVar(&o.githubExchangeEndpoint, "github-token-exchange-endpoint", envOr("SKILL_MANAGER_GITHUB_TOKEN_EXCHANGE_ENDPOINT", ""), "RFC 8693 token endpoint (muster's broker) that releases the person's user token of skill-manager's GitHub App when a private repository needs it; GitHub then decides, as the person, whether they can read it. Needs --enable-oauth (SKILL_MANAGER_GITHUB_TOKEN_EXCHANGE_ENDPOINT)")
 	f.StringVar(&o.githubExchangeClient, "github-token-exchange-client-id", envOr("SKILL_MANAGER_GITHUB_TOKEN_EXCHANGE_CLIENT_ID", ""), "Confidential token exchange client ID; empty reads --github-token-exchange-client-id-file (SKILL_MANAGER_GITHUB_TOKEN_EXCHANGE_CLIENT_ID)")
 	f.StringVar(&o.githubExchangeClientFile, "github-token-exchange-client-id-file", envOr("SKILL_MANAGER_GITHUB_TOKEN_EXCHANGE_CLIENT_ID_FILE", ""), "Mounted confidential client ID file, read at startup when --github-token-exchange-client-id is empty (SKILL_MANAGER_GITHUB_TOKEN_EXCHANGE_CLIENT_ID_FILE)")
@@ -158,6 +165,9 @@ func (o *serveOptions) tokenSource() (skills.TokenSource, error) {
 func (o *serveOptions) serverConfig(log *slog.Logger) (server.Config, error) {
 	cfg := server.Config{Addr: o.listen, MCPPath: o.mcpPath, Origins: httpx.OriginPolicyFromEnv()}
 	if err := validateGitHubExchange(o); err != nil {
+		return server.Config{}, err
+	}
+	if err := validateGitHubGrant(o); err != nil {
 		return server.Config{}, err
 	}
 	if strings.TrimSpace(o.serviceToken) != "" && !o.oauthEnabled {
@@ -224,6 +234,7 @@ func runServe(ctx context.Context, o *serveOptions) error {
 	registries := append([]string{}, splitList(o.ociRegistries)...)
 	resolver := skills.NewResolver(o.githubAPIURL, tokens, nil, oci.NewRegistry(registries, nil))
 	svc := catalog.New(discoverer, resolver)
+	var musterGrant *catalog.GitHubGrant
 	if o.githubExchangeEndpoint != "" {
 		exchange := o.gitHubExchangeConfig()
 		exchange.Logger = log
@@ -231,14 +242,36 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		if err != nil {
 			return err
 		}
+		musterGrant = &grant
 		svc.WithGitHubGrant(grant)
+	}
+	if o.grantClientID != "" {
+		app := "github"
+		if musterGrant != nil {
+			app = musterGrant.App
+		}
+		// skill-manager's own grant first, then muster's, so nobody signs in
+		// again on upgrade.
+		own, err := server.NewOwnGitHubGrant(server.GitHubGrantConfig{ClientID: o.grantClientID, ClientSecretFile: o.grantClientSecretFile, App: app, Fallback: musterGrant, Logger: log})
+		if err != nil {
+			return err
+		}
+		srvCfg.GitHubGrant = own
+		svc.WithGitHubGrant(own.Grant())
+	}
+	elicitor, err := urlElicitor(log)
+	if err != nil {
+		return err
+	}
+	if srvCfg.GitHubGrant != nil && elicitor == nil {
+		return errors.New("--github-grant-client-id needs OAUTH_ENCRYPTION_KEY (or OAUTH_ENCRYPTION_KEY_FILE): the connect URL is offered as a URL elicitation whose requestState it seals")
 	}
 	for _, warning := range o.deprecations() {
 		log.Warn(warning)
 	}
-	log.Info("skill sources configured", "sources", len(sources), "githubApp", o.appID != "", "githubTokenExchange", o.githubExchangeEndpoint != "")
+	log.Info("skill sources configured", "sources", len(sources), "githubApp", o.appID != "", "githubTokenExchange", o.githubExchangeEndpoint != "", "githubGrant", o.grantClientID != "")
 
-	srv, err := server.New(srvCfg, api.NewREST(svc, log), api.NewMCPServer(svc, build.Version), log)
+	srv, err := server.New(srvCfg, api.NewREST(svc, log), api.NewMCPServer(svc, build.Version, elicitor, log), log)
 	if err != nil {
 		return err
 	}
@@ -307,6 +340,38 @@ func envDuration(errs map[string]error, flag, key string, def time.Duration) tim
 
 func (o *serveOptions) gitHubExchangeConfig() server.GitHubExchangeConfig {
 	return server.GitHubExchangeConfig{TokenEndpoint: o.githubExchangeEndpoint, ClientID: o.githubExchangeClient, ClientIDFile: o.githubExchangeClientFile, ClientSecretFile: o.githubExchangeSecretFile, Audience: o.githubExchangeAudience, CAFile: o.githubExchangeCAFile}
+}
+
+// urlElicitor asks a tool's caller to open skill-manager's connect URL, with
+// requestState sealed by a key mcp-oauth derives from OAUTH_ENCRYPTION_KEY;
+// nil when it is not set.
+func urlElicitor(log *slog.Logger) (*api.URLElicitor, error) {
+	sealer, err := oauthconfig.NewRequestStateSealerFromEnv()
+	if err != nil {
+		return nil, fmt.Errorf("request state key: %w", err)
+	}
+	if sealer == nil {
+		return nil, nil
+	}
+	return urlelicitationmcpgo.New(sealer, urlelicitationmcpgo.WithLogger(log))
+}
+
+// validateGitHubGrant checks skill-manager's own grant options: the grant is
+// keyed by the caller's verified identity.
+func validateGitHubGrant(o *serveOptions) error {
+	if o.grantClientID == "" {
+		if o.grantClientSecretFile != "" {
+			return errors.New("--github-grant-client-secret-file requires --github-grant-client-id")
+		}
+		return nil
+	}
+	if !o.oauthEnabled {
+		return errors.New("--github-grant-client-id requires --enable-oauth")
+	}
+	if o.grantClientSecretFile == "" {
+		return errors.New("--github-grant-client-id requires --github-grant-client-secret-file")
+	}
+	return nil
 }
 
 // validateGitHubExchange checks the token exchange options: they need the

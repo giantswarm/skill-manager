@@ -109,6 +109,10 @@ type errorBody struct {
 	Code    string   `json:"code,omitempty"`
 	Apps    []string `json:"apps,omitempty"`
 	Message string   `json:"message,omitempty"`
+	// ConnectURL is where the person connects GitHub to skill-manager, when
+	// skill-manager holds the grant: a link for the person's browser, bound
+	// to them, never for a model.
+	ConnectURL string `json:"connectUrl,omitempty"`
 }
 
 func (h *REST) writeError(w http.ResponseWriter, err error) {
@@ -119,7 +123,7 @@ func (h *REST) writeError(w http.ResponseWriter, err error) {
 		body.Error, body.Item, body.List = item.Err.Error(), &item.Index, item.List
 	}
 	if grant, ok := errors.AsType[*catalog.ErrGrantRequired](err); ok {
-		body.Code, body.Apps, body.Message = statusGrantRequired, []string{grant.App}, grant.Reason
+		body.Code, body.Apps, body.Message, body.ConnectURL = statusGrantRequired, []string{grant.App}, grant.Reason, grant.ConnectURL
 	}
 	status := statusOf(err)
 	if status >= http.StatusInternalServerError {

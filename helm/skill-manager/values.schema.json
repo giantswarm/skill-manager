@@ -97,7 +97,21 @@
                 },
                 "enabled": {
                     "type": "boolean",
-                    "description": "Private skill repositories, checked as the person: GitHub decides whether they can read one. With `tokenExchange`, the MCP tools and the REST API fetch the person's user token of skill-manager's GitHub App (`app`) for a private repository only and ask GitHub as them. Needs `tokenExchange`. Off: `tokenExchange` is refused, and private repositories are refused."
+                    "description": "Private skill repositories, checked as the person: GitHub decides whether they can read one. The MCP tools and the REST API take the person's user token of skill-manager's GitHub App for a private repository only and ask GitHub as them: skill-manager's own grant (`grant`), then muster's (`tokenExchange`). Needs one of them. Off: both are refused, and private repositories are refused."
+                },
+                "grant": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "clientID": {
+                            "type": "string",
+                            "description": "Client ID of skill-manager's own GitHub App. skill-manager keeps each person's grant of it, and asks for a missing one with a URL elicitation of its connect URL, `<oauth issuer>/connect/github`, where the person signs in as themselves and authorizes the App. Register `<oauth issuer>/connect/github/redirection` as the App's callback URL. With `tokenExchange` too, muster's grant is used when skill-manager holds none. Grants are kept in memory, so `replicaCount` must be 1 and a restart asks again. Needs `github.enabled`, `oauth.enabled`, `oauth.authorizationServer.enabled` and `oauth.encryptionKey`. Empty: off."
+                        },
+                        "existingSecret": {
+                            "type": "string",
+                            "description": "Existing Secret in the release namespace with the App's `client-secret`. Required with `clientID`."
+                        }
+                    }
                 },
                 "tokenExchange": {
                     "type": "object",
@@ -664,6 +678,25 @@
                 "enabled": {
                     "type": "boolean",
                     "description": "Make skill-manager an OAuth 2.1 resource server (mcp-oauth): the MCP endpoint and the REST API require a bearer token, and every call carries the caller. muster forwards the session's ID token (`muster.mcpServer.auth`); agent-manager and the portal forward the person's. They are accepted from the provider people sign in with (`resourceServer.trustedIssuers`). Off: no authentication at all, and private repositories are refused; only for a server nothing but a trusted proxy can reach. Off by default only because it needs the installation's Dex: the `agent-platform` meta chart turns it on."
+                },
+                "encryptionKey": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "secretKeyRef": {
+                            "type": "object",
+                            "description": "Secret key with a 32-byte key (`openssl rand -base64 32`), read as `OAUTH_ENCRYPTION_KEY_FILE`: it seals the requestState of URL elicitations and, under keys derived from it, the GitHub grants and the connect flow's state. Required with `github.grant`.",
+                            "additionalProperties": false,
+                            "properties": {
+                                "key": {
+                                    "type": "string"
+                                },
+                                "name": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    }
                 },
                 "existingSecret": {
                     "type": "string",

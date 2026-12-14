@@ -36,6 +36,9 @@ type Config struct {
 	// (httpx.OriginPolicyFromEnv). Empty: same-origin browsers and clients
 	// without browser headers only.
 	Origins httpx.OriginPolicy
+	// GitHubGrant, with OAuth, serves skill-manager's own GitHub connect
+	// flow on the OAuth issuer and keeps the grants it saves.
+	GitHubGrant *OwnGitHubGrant
 }
 
 // Server is the assembled HTTP server.
@@ -75,6 +78,13 @@ func New(cfg Config, rest *api.REST, mcpSrv *mcpserver.MCPServer, log *slog.Logg
 		}
 		o.register(mux)
 		s.oauth = o
+		if cfg.GitHubGrant != nil {
+			if err := cfg.GitHubGrant.bind(o, cfg.OAuth.Settings.Server.Issuer, mux); err != nil {
+				return nil, err
+			}
+		}
+	} else if cfg.GitHubGrant != nil {
+		return nil, errors.New("skill-manager's own GitHub grant needs OAuth: it is keyed by the caller's verified identity")
 	}
 
 	// The REST API on its own mux so one guard covers every route; the

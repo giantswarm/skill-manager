@@ -103,14 +103,14 @@ func TestGitHubExchange(t *testing.T) {
 			result, err := grant.Token(ctx)
 			if scenario == "success" {
 				require.NoError(t, err)
-				require.Equal(t, "fixture-user-grant", result) // #nosec G101 -- synthetic broker response
+				require.Equal(t, "fixture-user-grant", result.Value) // #nosec G101 -- synthetic broker response
 				_, err = grant.Token(ctx)
 				require.NoError(t, err)
 				require.Equal(t, 2, exchanges, "user grants are not cached")
 				return
 			}
 			require.Error(t, err)
-			require.Empty(t, result)
+			require.Empty(t, result.Value)
 			for _, value := range []string{personToken, "fixture-secret", "fixture-user-grant", "fixture-refresh"} {
 				require.NotContains(t, err.Error(), value)
 			}
@@ -182,6 +182,6 @@ func TestGitHubExchangeRefusesIPLiteralPrivateEndpoint(t *testing.T) {
 
 	result, err := newGitHubExchange(configuration, upstream.Client()).Token(ctx)
 	require.Error(t, err)
-	require.Empty(t, result)
+	require.Empty(t, result.Value)
 	require.Zero(t, requests, "the endpoint is refused before any request")
 }

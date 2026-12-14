@@ -45,11 +45,11 @@ sources: []  # @schema item: [string, object]; itemRequired: [url]; itemProperti
 
 github:
   # -- Private skill repositories, checked as the person: GitHub decides
-  # whether they can read one. With `tokenExchange`, the MCP tools and the
-  # REST API fetch the person's user token of skill-manager's GitHub App
-  # (`app`) for a private repository only and ask GitHub as them. Needs
-  # `tokenExchange`. Off: `tokenExchange` is refused, and private
-  # repositories are refused.
+  # whether they can read one. The MCP tools and the REST API take the
+  # person's user token of skill-manager's GitHub App for a private
+  # repository only and ask GitHub as them: skill-manager's own grant
+  # (`grant`), then muster's (`tokenExchange`). Needs one of them. Off: both
+  # are refused, and private repositories are refused.
   enabled: false
   # -- GitHub API base URL: discovery, pinning, the person's access to a
   # private repository.
@@ -78,6 +78,21 @@ github:
     existingSecret: ""
     # -- Optional existing Secret with `ca.crt` for the broker's private CA.
     caSecretName: ""
+  grant:
+    # -- Client ID of skill-manager's own GitHub App. skill-manager keeps
+    # each person's grant of it, and asks for a missing one with a URL
+    # elicitation of its connect URL, `<oauth issuer>/connect/github`, where
+    # the person signs in as themselves and authorizes the App. Register
+    # `<oauth issuer>/connect/github/redirection` as the App's callback URL.
+    # With `tokenExchange` too, muster's grant is used when skill-manager
+    # holds none. Grants are kept in memory, so `replicaCount` must be 1 and
+    # a restart asks again. Needs `github.enabled`, `oauth.enabled`,
+    # `oauth.authorizationServer.enabled` and `oauth.encryptionKey`. Empty:
+    # off.
+    clientID: ""
+    # -- Existing Secret in the release namespace with the App's
+    # `client-secret`. Required with `clientID`.
+    existingSecret: ""
   app:
     # -- Existing Secret in the release namespace of skill-manager's
     # read-only GitHub App, with the keys `app-id`, `installation-id` and
@@ -138,6 +153,14 @@ oauth:
   # proxy can reach. Off by default only because it needs the installation's
   # Dex: the `agent-platform` meta chart turns it on.
   enabled: false
+  encryptionKey:
+    # -- Secret key with a 32-byte key (`openssl rand -base64 32`), read as
+    # `OAUTH_ENCRYPTION_KEY_FILE`: it seals the requestState of URL
+    # elicitations and, under keys derived from it, the GitHub grants and
+    # the connect flow's state. Required with `github.grant`.
+    secretKeyRef:
+      name: ""
+      key: encryption-key
   # The protected resource: which tokens are accepted (mcp-oauth's values
   # layout for MCP servers).
   resourceServer:

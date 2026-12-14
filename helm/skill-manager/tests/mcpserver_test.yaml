@@ -85,7 +85,7 @@ tests:
         enabled: true
     asserts:
       - failedTemplate:
-          errorMessage: "github.enabled needs github.tokenExchange: private repositories are checked with the person's grant of the GitHub App, fetched from muster's broker; set github.tokenExchange.tokenEndpoint, audience and existingSecret"
+          errorMessage: "github.enabled needs github.grant or github.tokenExchange: private repositories are checked with the person's grant of the GitHub App; set github.grant.clientID and existingSecret, or github.tokenExchange.tokenEndpoint, audience and existingSecret"
 
   - it: refuses the token exchange while github.enabled is false
     set:

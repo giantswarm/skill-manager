@@ -75,6 +75,10 @@ spec:
             {{- end }}
             {{- end }}
             {{- end }}
+            {{- if include "skill-manager.githubGrant" . }}
+            - --github-grant-client-id={{ .Values.github.grant.clientID }}
+            - --github-grant-client-secret-file=/etc/skill-manager/github-grant/client-secret
+            {{- end }}
             {{- if .Values.logging.verbose }}
             - --verbose
             {{- end }}
@@ -93,6 +97,10 @@ spec:
             {{- with .Values.mcp.allowedOrigins }}
             - name: MCP_ALLOWED_ORIGINS
               value: {{ join "," . | quote }}
+            {{- end }}
+            {{- if .Values.oauth.encryptionKey.secretKeyRef.name }}
+            - name: OAUTH_ENCRYPTION_KEY_FILE
+              value: /etc/skill-manager/oauth-encryption-key/encryption-key
             {{- end }}
             {{- if .Values.oauth.enabled }}
             {{- /* mcp-oauth's settings (oauthconfig). */}}
@@ -288,6 +296,16 @@ spec:
               readOnly: true
             {{- end }}
             {{- end }}
+            {{- if include "skill-manager.githubGrant" . }}
+            - name: github-grant
+              mountPath: /etc/skill-manager/github-grant
+              readOnly: true
+            {{- end }}
+            {{- if .Values.oauth.encryptionKey.secretKeyRef.name }}
+            - name: oauth-encryption-key
+              mountPath: /etc/skill-manager/oauth-encryption-key
+              readOnly: true
+            {{- end }}
             {{- if $exchange }}
             - name: github-token-exchange
               mountPath: /etc/skill-manager/github-token-exchange
@@ -340,6 +358,26 @@ spec:
               - key: {{ required "oauth.authorizationServer.dynamicClientRegistration.initialAccessToken.secretKeyRef.key is required with its name" .key }}
                 path: token
         {{- end }}
+        {{- end }}
+        {{- end }}
+        {{- if include "skill-manager.githubGrant" . }}
+        - name: github-grant
+          secret:
+            secretName: {{ .Values.github.grant.existingSecret }}
+            defaultMode: 0440
+            items:
+              - key: client-secret
+                path: client-secret
+        {{- end }}
+        {{- with .Values.oauth.encryptionKey.secretKeyRef }}
+        {{- if .name }}
+        - name: oauth-encryption-key
+          secret:
+            secretName: {{ .name }}
+            defaultMode: 0440
+            items:
+              - key: {{ required "oauth.encryptionKey.secretKeyRef.key is required with its name" .key }}
+                path: encryption-key
         {{- end }}
         {{- end }}
         {{- if $exchange }}
