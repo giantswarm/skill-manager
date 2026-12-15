@@ -18,7 +18,6 @@ import (
 	"github.com/giantswarm/mcp-oauth/providers"
 	"github.com/giantswarm/mcp-oauth/providers/github"
 	"github.com/giantswarm/mcp-oauth/security"
-	"github.com/giantswarm/mcp-oauth/storage/memory"
 	"github.com/giantswarm/mcp-oauth/thirdparty"
 	"github.com/giantswarm/mcp-oauth/thirdparty/connect"
 	"golang.org/x/oauth2"
@@ -117,9 +116,9 @@ func (g *GitHubGrants) Grant() catalog.GitHubGrant {
 }
 
 // bind builds the grants and the connect flow on o's authorization server,
-// serves the connect URL and the redirection endpoint on mux, and stops the
-// grant store with o. Grants are kept in memory, so one replica serves both
-// the call and the flow.
+// and serves the connect URL and the redirection endpoint on mux. Grants are
+// kept in the storage of o's tokens, so they survive a restart with Valkey
+// storage.
 func (g *GitHubGrants) bind(o *oauthRuntime, issuer string, mux *http.ServeMux) error {
 	secret, err := os.ReadFile(g.config.ClientSecretFile)
 	if err != nil || strings.TrimSpace(string(secret)) == "" {
@@ -162,9 +161,8 @@ func (g *GitHubGrants) bind(o *oauthRuntime, issuer string, mux *http.ServeMux) 
 	if err != nil {
 		return fmt.Errorf("GitHub provider: %w", err)
 	}
-	backend := memory.New(memory.WithLogger(g.log))
 	grants, err := thirdparty.NewGrants(thirdparty.GrantsConfig{
-		Store:   backend.ThirdPartyGrantStore(),
+		Store:   o.grantStore(),
 		KeyRing: grantRing,
 		ClientRegistrations: []thirdparty.ClientRegistration{
 			{Name: githubRegistration, Provider: provider, DisplayName: "GitHub"},
@@ -173,17 +171,10 @@ func (g *GitHubGrants) bind(o *oauthRuntime, issuer string, mux *http.ServeMux) 
 		ConnectURL: flow.URL,
 	})
 	if err != nil {
-		backend.Stop()
 		return err
 	}
 	if err := flow.Handle(mux, grants); err != nil {
-		backend.Stop()
 		return err
-	}
-	cleanup := o.cleanup
-	o.cleanup = func(ctx context.Context) error {
-		backend.Stop()
-		return cleanup(ctx)
 	}
 	g.runtime.Store(&grantRuntime{server: o.server, grants: grants, flow: flow})
 	return nil
