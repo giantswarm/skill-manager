@@ -137,7 +137,10 @@ func newGitHubExchange(configuration GitHubExchangeConfig, client *http.Client) 
 		}
 		return result.AccessToken, nil
 	}
-	return catalog.GitHubGrant{App: app, Token: token}
+	return catalog.GitHubGrant{App: app, Token: func(ctx context.Context) (catalog.UserToken, error) {
+		value, err := token(ctx)
+		return catalog.UserToken{Value: value}, err
+	}}
 }
 
 // loadRootCAs is the system pool plus the PEM bundle at caFile; (nil, nil)

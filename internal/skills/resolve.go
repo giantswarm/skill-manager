@@ -135,8 +135,9 @@ var ErrUserTokenRefused = errors.New("GitHub refused the user token")
 // Visibility is the configured token's view, shared by every caller; a
 // public repository is readable by everyone and never sends userToken. A
 // private one is readable when GET /repos/{owner}/{repo} as the person
-// answers 200; 404 and 403 are not readable. The answer is reused for
-// accessTTL per token.
+// answers 200; 404 and 403 are not readable. A refusal is reused for
+// accessTTL per token; access is asked each call, so a revoked grant or lost
+// access shows on the next call.
 func (r *Resolver) RequireReadableAs(ctx context.Context, repoURL, userToken string) error {
 	owner, repo, err := parseRepoURL(repoURL)
 	if err != nil {
@@ -161,6 +162,7 @@ func (r *Resolver) RequireReadableAs(ctx context.Context, repoURL, userToken str
 	var api *apiError
 	switch {
 	case err == nil:
+		return nil
 	case errors.As(err, &api) && api.status == http.StatusUnauthorized:
 		return fmt.Errorf("%w: %s", ErrUserTokenRefused, repoURL)
 	case errors.As(err, &api) && !api.rateLimited && (api.status == http.StatusNotFound || api.status == http.StatusForbidden):

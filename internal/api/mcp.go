@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 
 	brandmcpgo "github.com/giantswarm/mcp-toolkit/brand/mcpgo"
 	tooldescmcpgo "github.com/giantswarm/mcp-toolkit/tooldesc/mcpgo"
@@ -97,10 +98,17 @@ var itemSchema = map[string]any{
 }
 
 // NewMCPServer builds the MCP server with its tracing and metrics middleware.
-func NewMCPServer(svc *catalog.Service, version string) *mcpserver.MCPServer {
+// With elicitor, a call that needs the person to connect GitHub to
+// skill-manager is answered with a URL elicitation of the connect URL.
+func NewMCPServer(svc *catalog.Service, version string, elicitor *URLElicitor, log *slog.Logger) *mcpserver.MCPServer {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	c := &connector{elicitor: elicitor, log: log}
 	s := mcpserver.NewMCPServer("skill-manager", version,
 		mcpserver.WithToolHandlerMiddleware(genAIToolName),
 		mcpserver.WithToolHandlerMiddleware(toolDuration(otel.Meter(tracerName))),
+		mcpserver.WithToolHandlerMiddleware(c.retried),
 		// The HTTP server span already joined the inbound traceparent, so the
 		// MCP spans nest under it instead of extracting it a second time.
 		mcpotel.WithServerTracingPropagator(otel.Tracer(tracerName), propagation.NewCompositeTextMapPropagator()),
@@ -113,10 +121,10 @@ func NewMCPServer(svc *catalog.Service, version string) *mcpserver.MCPServer {
 		tooldescmcpgo.Describe("List the configured skill sources, each with the commit its ref resolves to.",
 			"Per source: url, ref (empty: the default branch), path scanned, readOnly, commit (cached up to the cache TTL); error when it cannot be read. Private sources you cannot read are left out, counted in partial, withheld and grantRequired.app."),
 		readOnly(),
-	), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		list, withheld, err := svc.Sources(ctx)
 		if err != nil {
-			return toolError(err), nil
+			return c.fail(ctx, req, err)
 		}
 		return jsonResult(SourcesResult{Sources: list, Withheld: withheld})
 	})
@@ -130,7 +138,7 @@ func NewMCPServer(svc *catalog.Service, version string) *mcpserver.MCPServer {
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		res, err := svc.List(ctx, req.GetString("source", ""), req.GetBool("refresh", false))
 		if err != nil {
-			return toolError(err), nil
+			return c.fail(ctx, req, err)
 		}
 		return jsonResult(res)
 	})
@@ -149,7 +157,7 @@ func NewMCPServer(svc *catalog.Service, version string) *mcpserver.MCPServer {
 		}
 		res, err := svc.Resolve(ctx, in)
 		if err != nil {
-			return toolError(err), nil
+			return c.fail(ctx, req, err)
 		}
 		return jsonResult(res)
 	})
@@ -164,7 +172,7 @@ func NewMCPServer(svc *catalog.Service, version string) *mcpserver.MCPServer {
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		res, err := svc.Skill(ctx, req.GetString("url", ""), req.GetString("commit", ""), req.GetString("path", ""))
 		if err != nil {
-			return toolError(err), nil
+			return c.fail(ctx, req, err)
 		}
 		return jsonResult(res)
 	})
@@ -180,7 +188,7 @@ func NewMCPServer(svc *catalog.Service, version string) *mcpserver.MCPServer {
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		res, err := svc.SkillFile(ctx, req.GetString("url", ""), req.GetString("commit", ""), req.GetString("path", ""), req.GetString("file", ""))
 		if err != nil {
-			return toolError(err), nil
+			return c.fail(ctx, req, err)
 		}
 		return jsonResult(res)
 	})

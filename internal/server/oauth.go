@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -118,6 +119,21 @@ func (o *oauthRuntime) register(mux *http.ServeMux) {
 // and then attaches the caller to the request.
 func (o *oauthRuntime) protect(next http.Handler) http.Handler {
 	return o.handler.ValidateToken(o.attachIdentity(next))
+}
+
+// sessionOwner names the caller that owns a 2025-11-25 MCP session: the
+// account behind the validated bearer at its issuer, and whether an agent
+// acts for it, so neither another person nor an agent acting for this one
+// uses the session. A caller with no subject identifier gets a value no
+// other request repeats, so its session serves no later request.
+func (o *oauthRuntime) sessionOwner(r *http.Request) string {
+	id, _ := identity.FromContext(r.Context())
+	info, _ := handler.UserInfoFromContext(r.Context())
+	subject, err := o.server.SubjectIdentifier(info)
+	if id == nil || err != nil {
+		return rand.Text()
+	}
+	return fmt.Sprintf("%q %q %t", subject.Issuer, subject.Subject, id.Delegated)
 }
 
 // protectREST is protect for the REST API: the service token is the
