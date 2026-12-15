@@ -7,6 +7,53 @@ A section is headed with the version that ships it (`## 0.6.0 — <title>`).
 A pull request that adds notes heads them `## Next — <title>`; the release
 renames each `Next` to its version.
 
+## Next — chart rendered with helm-mcp-lib
+
+The chart renders its Deployment, OAuth settings, Service, ServiceAccount,
+HTTPRoute, ServiceMonitor, MCPServer and NetworkPolicy with
+[helm-mcp-lib](https://github.com/giantswarm/helm-mcp-lib) 0.8.1, and its
+values schema refuses every key below.
+
+| Removed | Use |
+|---|---|
+| `oauth.baseURL` | `oauth.authorizationServer.issuer` |
+| `oauth.dex.issuerURL` | `oauth.authorizationServer.openIDProvider.issuer` |
+| `oauth.dex.clientID` | `oauth.authorizationServer.openIDProvider.client.id` |
+| `oauth.dex.clientSecret`, `oauth.existingSecret` | `oauth.authorizationServer.openIDProvider.client.secretKeyRef` |
+| `oauth.dex.caSecret` | `oauth.authorizationServer.openIDProvider.certificateAuthority.secretKeyRef` |
+| `oauth.trustedAudiences` | the `audiences` of an `oauth.resourceServer.trustedIssuers` entry |
+| `oauth.sso.allowPrivateIPJWKSHosts` | the `allowPrivateIPJWKSHosts` of an `oauth.resourceServer.trustedIssuers` entry |
+| `oauth.dex.allowPrivateURLs`, `oauth.sso.allowPrivateIPs`, `oauth.allowPublicClientRegistration` | nothing |
+| `oauth.authorizationServer.upstream.*` | `oauth.authorizationServer.openIDProvider.*` |
+| `serviceToken.*` | nothing |
+| `serviceMonitor.*` | `observability.metrics.serviceMonitor.*` |
+| `networkPolicy.gatewayPeers`, `networkPolicy.ingressNamespaces`, `networkPolicy.metricsPeers`, `networkPolicy.metricsNamespaces` | `networkPolicy.ingress`, NetworkPolicyIngressRules |
+| `networkPolicy.allowInternet`, `networkPolicy.egressCIDRs` | `networkPolicy.egress`, NetworkPolicyEgressRules |
+
+- **Encryption key.** With `oauth.enabled`, the chart generates the OAuth
+  encryption key in the Secret `<fullname>-oauth-encryption-key`, kept on
+  uninstall, unless `oauth.encryptionKey.secretKeyRef` names one. `github.oauthClient`
+  no longer needs it named. Where manifests are rendered offline and applied,
+  name a Secret managed outside the chart.
+- **muster signs in.** The MCPServer no longer forwards the person's Dex ID
+  token: muster signs in to skill-manager's own authorization server and files
+  the grant under the person (`grantScope: subject`). Tokens skill-manager
+  issues live in one replica's memory, so muster's connection needs
+  `replicaCount: 1`. With `github.tokenExchange`, the MCPServer names its
+  `audience` under `auth.providerApps` only while
+  `muster.mcpServer.auth.forwardToken` is true. muster's broker exchanges
+  only the person's ID token, so MCP calls through muster no longer read
+  muster's GitHub grant: with `github.oauthClient`, the person is asked once
+  to connect GitHub to skill-manager; the REST API's callers, which forward
+  the ID token, keep using muster's grant.
+- **Trusted audiences.** The Dex entry the chart builds accepts ID tokens for
+  the OpenID Provider's client ID and `global.identity.kubernetes.audiences`;
+  `muster.mcpServer.auth.requiredAudiences` defaults to the latter.
+- **Files and variables.** OAuth files are mounted below `/etc/mcp-oauth`. The
+  downward-API variables are `POD_NAMESPACE`, `POD_NAME` and `NODE_NAME`, and
+  `GOMEMLIMIT` and `GOGC` are set from `goSettings`. The container's
+  resources are helm-mcp-lib's defaults.
+
 ## Next — chart values on model-manager's layout
 
 The chart takes mcp-oauth's value names for MCP servers (`oauth.resourceServer`,

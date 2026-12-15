@@ -1,6 +1,8 @@
 # The muster registration: off by default, one streamable-http MCPServer at
-# the Service in the agent-platform tool group, forwarding the Dex token and,
-# with the GitHub token exchange, naming its App under providerApps.
+# the Service in the agent-platform tool group. muster signs in to
+# skill-manager's own authorization server with a subject-scoped grant; with
+# the GitHub token exchange and a forwarded ID token, the registration names
+# its App under providerApps.
 #
 # Run with: make helm-test (helm unittest helm/skill-manager)
 suite: mcpserver registration
@@ -18,12 +20,12 @@ set:
           - dex-k8s-authenticator
   oauth:
     enabled: true
-    existingSecret: platform-oauth
   global:
     domain: example.com
     identity:
       issuerUrl: https://dex.example.com
       clientId: platform-client
+      existingSecret: platform-oauth
 tests:
   - it: registers nothing by default
     set:
@@ -45,18 +47,55 @@ tests:
           path: metadata.labels["agent-platform.giantswarm.io/tool-group"]
           value: agent-platform
       - equal:
+          path: metadata.labels["muster.giantswarm.io/type"]
+          value: skill-manager
+      - equal:
+          path: metadata.annotations["ui.giantswarm.io/display-name"]
+          value: Skill Manager
+      - equal:
           path: spec.url
           value: http://skill-manager.agent-platform.svc.cluster.local:8080/mcp
+      - equal:
+          path: spec.timeout
+          value: 30
+
+  - it: signs in to skill-manager's authorization server with a grant filed under the person
+    asserts:
       - equal:
           path: spec.auth
           value:
             type: oauth
-            forwardToken: true
+            forwardToken: false
+            grantScope: subject
             requiredAudiences:
               - dex-k8s-authenticator
 
-  - it: names the token exchange audience as the provider App
+  - it: connects anonymously without OAuth
     set:
+      oauth.enabled: false
+    asserts:
+      - notExists:
+          path: spec.auth
+
+  - it: names no provider App while muster forwards no ID token
+    set:
+      github:
+        enabled: true
+        tokenExchange:
+          tokenEndpoint: https://muster.example.com/oauth/token
+          audience: skill-manager-app
+          existingSecret: skill-manager-github-exchange
+    asserts:
+      - notExists:
+          path: spec.auth.providerApps
+
+  - it: names the token exchange audience as the provider App when muster forwards the ID token
+    set:
+      muster:
+        mcpServer:
+          auth:
+            forwardToken: true
+            grantScope: ""
       github:
         enabled: true
         tokenExchange:
@@ -75,11 +114,17 @@ tests:
               - dex-k8s-authenticator
 
   - it: names no provider App without the token exchange
+    set:
+      muster:
+        mcpServer:
+          auth:
+            forwardToken: true
+            grantScope: ""
     asserts:
       - notExists:
           path: spec.auth.providerApps
 
-  - it: refuses github.enabled without the token exchange
+  - it: refuses github.enabled without the token exchange or the own grant
     set:
       github:
         enabled: true

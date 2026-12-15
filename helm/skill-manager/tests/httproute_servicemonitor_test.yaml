@@ -37,7 +37,13 @@ tests:
         enabled: true
     asserts:
       - failedTemplate:
-          errorMessage: httpRoute.parentRefs is required when httpRoute.enabled is true
+          errorMessage: httpRoute.parentRefs (or global.gatewayApi.parentRefs) is required when httpRoute.enabled is true
+
+  - it: renders no ServiceMonitor by default
+    template: templates/servicemonitor.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
 
   - it: labels the ServiceMonitor with the giantswarm tenant by default
     template: templates/servicemonitor.yaml
@@ -45,12 +51,15 @@ tests:
       observability:
         metrics:
           enabled: true
-      serviceMonitor:
-        enabled: true
+          serviceMonitor:
+            enabled: true
     asserts:
       - equal:
           path: metadata.labels["observability.giantswarm.io/tenant"]
           value: giantswarm
+      - equal:
+          path: spec.endpoints[0].port
+          value: metrics
 
   - it: refuses a ServiceMonitor without a tenant
     template: templates/servicemonitor.yaml
@@ -58,10 +67,10 @@ tests:
       observability:
         metrics:
           enabled: true
-      serviceMonitor:
-        enabled: true
-        labels:
-          observability.giantswarm.io/tenant: null
+          serviceMonitor:
+            enabled: true
+            labels:
+              observability.giantswarm.io/tenant: ""
     asserts:
       - failedTemplate:
-          errorMessage: serviceMonitor.labels[observability.giantswarm.io/tenant] must be set
+          errorMessage: observability.metrics.serviceMonitor.labels[observability.giantswarm.io/tenant] must be set

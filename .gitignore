@@ -11,3 +11,5 @@
 .DS_Store
 # pinned tool binaries (make golangci-lint)
 /.bin/
+# helm dependency update (Chart.lock pins the version)
+/helm/skill-manager/charts/

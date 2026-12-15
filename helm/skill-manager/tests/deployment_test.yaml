@@ -1,5 +1,5 @@
 # The Deployment: the sources as one JSON flag, the GitHub App, OAuth, the
-# GitHub token exchange, and the service token.
+# GitHub token exchange, and skill-manager's own GitHub grant.
 #
 # Run with: make helm-test (helm unittest helm/skill-manager)
 suite: deployment
@@ -25,14 +25,32 @@ tests:
           path: spec.template.spec.containers[0].args
           content: --cache-ttl=5m
 
-  - it: passes no sources by default and calls no Kubernetes API
+  - it: passes no sources by default and listens on the Service port
     asserts:
       - notContains:
           path: spec.template.spec.containers[0].args
           content: --sources=[]
       - equal:
-          path: spec.template.spec.automountServiceAccountToken
-          value: false
+          path: spec.template.spec.containers[0].args[0]
+          value: serve
+      - equal:
+          path: spec.template.spec.containers[0].args[1]
+          value: --listen=:8080
+      - equal:
+          path: spec.template.spec.containers[0].args[2]
+          value: --mcp-path=/mcp
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: gsoci.azurecr.io/giantswarm/skill-manager:0.0.1
+
+  - it: runs as the image's user by its numeric IDs
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext.runAsUser
+          value: 1000
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.runAsGroup
+          value: 1000
 
   - it: reads skills with the GitHub App from its Secret
     set:
@@ -51,6 +69,20 @@ tests:
               secretKeyRef:
                 name: skills-app
                 key: app-id
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SKILL_MANAGER_GITHUB_APP_INSTALLATION_ID
+            valueFrom:
+              secretKeyRef:
+                name: skills-app
+                key: installation-id
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: github-app
+            mountPath: /etc/skill-manager/github-app
+            readOnly: true
       - contains:
           path: spec.template.spec.volumes
           content:
@@ -96,55 +128,60 @@ tests:
           path: spec.template.spec.containers[0].args
           content: --github-api-url=https://ghe.example.com/api/v3
 
-  - it: with OAuth and the service token
-    set:
-      oauth:
-        enabled: true
-        existingSecret: platform-oauth
-      global:
-        domain: example.com
-        identity:
-          issuerUrl: https://dex.example.com
-          clientId: platform-client
-      serviceToken:
-        secretName: skill-manager-service
-    asserts:
-      - contains:
-          path: spec.template.spec.containers[0].args
-          content: --enable-oauth=true
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: SKILL_MANAGER_SERVICE_TOKEN
-            valueFrom:
-              secretKeyRef:
-                name: skill-manager-service
-                key: token
-
-  - it: refuses the service token without OAuth, which would guard nothing
-    set:
-      serviceToken:
-        secretName: skill-manager-service
-    asserts:
-      - failedTemplate:
-          errorMessage: "serviceToken.secretName needs oauth.enabled: without it the API admits everyone"
-
   - it: passes the OCI registry allowlist
     asserts:
       - contains:
           path: spec.template.spec.containers[0].args
           content: --oci-registries=gsoci.azurecr.io,gsociprivate.azurecr.io
 
-  - it: fetches the GitHub grant through the token exchange, the whole Secret mounted
+  - it: passes verbose logging
     set:
-      oauth:
-        enabled: true
-        existingSecret: platform-oauth
+      logging.verbose: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --verbose
+
+  - it: turns OAuth on with the library's settings
+    set:
+      oauth.enabled: true
       global:
         domain: example.com
         identity:
           issuerUrl: https://dex.example.com
           clientId: platform-client
+          existingSecret: platform-oauth
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --enable-oauth=true
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OAUTH_ISSUER, value: https://skill-manager.example.com}
+
+  - it: renders no OAuth without oauth.enabled
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --enable-oauth=true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content: {name: OAUTH_ISSUER}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content: {name: OAUTH_ENCRYPTION_KEY_FILE}
+
+  - it: fetches the GitHub grant through the token exchange, the whole Secret mounted
+    set:
+      oauth.enabled: true
+      global:
+        domain: example.com
+        identity:
+          issuerUrl: https://dex.example.com
+          clientId: platform-client
+          existingSecret: platform-oauth
       github:
         enabled: true
         tokenExchange:
@@ -178,17 +215,25 @@ tests:
             secret:
               secretName: skill-manager-github-exchange
               defaultMode: 0440
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: github-token-exchange-ca
+            secret:
+              secretName: muster-ca
+              items:
+                - key: ca.crt
+                  path: ca.crt
 
   - it: passes the client ID and names the rendered Secret
     set:
-      oauth:
-        enabled: true
-        existingSecret: platform-oauth
+      oauth.enabled: true
       global:
         domain: example.com
         identity:
           issuerUrl: https://dex.example.com
           clientId: platform-client
+          existingSecret: platform-oauth
       github:
         enabled: true
         tokenExchange:
@@ -213,8 +258,11 @@ tests:
       - notContains:
           path: spec.template.spec.containers[0].args
           content: --github-token-exchange-audience=skill-manager-app
-      - isNull:
-          path: spec.template.spec.volumes[1]
+      - equal:
+          path: spec.template.spec.volumes
+          value:
+            - name: tmp
+              emptyDir: {}
 
   - it: refuses the token exchange while github.enabled is false
     set:
@@ -239,16 +287,33 @@ tests:
       - failedTemplate:
           errorMessage: "github.tokenExchange exchanges the person's ID token, which the server validates as an OAuth resource server: set oauth.enabled"
 
-  - it: refuses the token exchange without an audience or a client secret
+  - it: refuses the token exchange without an audience
     set:
-      oauth:
-        enabled: true
-        existingSecret: platform-oauth
+      oauth.enabled: true
       global:
         domain: example.com
         identity:
           issuerUrl: https://dex.example.com
           clientId: platform-client
+          existingSecret: platform-oauth
+      github:
+        enabled: true
+        tokenExchange:
+          tokenEndpoint: https://muster.example.com/oauth/token
+          existingSecret: skill-manager-github-exchange
+    asserts:
+      - failedTemplate:
+          errorMessage: github.tokenExchange.audience is required with github.tokenExchange.tokenEndpoint
+
+  - it: refuses the token exchange without a client secret
+    set:
+      oauth.enabled: true
+      global:
+        domain: example.com
+        identity:
+          issuerUrl: https://dex.example.com
+          clientId: platform-client
+          existingSecret: platform-oauth
       github:
         enabled: true
         tokenExchange:
@@ -258,19 +323,23 @@ tests:
       - failedTemplate:
           errorMessage: github.tokenExchange.existingSecret or github.tokenExchange.clientSecret is required with github.tokenExchange.tokenEndpoint
 
-  - it: makes skill-manager the OAuth client of its GitHub App with the App's client secret and the encryption key
+  - it: refuses github.enabled without the token exchange or the own grant
     set:
-      oauth:
+      github:
         enabled: true
-        existingSecret: platform-oauth
-        encryptionKey:
-          secretKeyRef:
-            name: skill-manager-oauth-key
+    asserts:
+      - failedTemplate:
+          errorMessage: "github.enabled needs github.oauthClient or github.tokenExchange: private repositories are checked with the person's grant of the GitHub App; set github.oauthClient.clientID and existingSecret, or github.tokenExchange.tokenEndpoint, audience and existingSecret"
+
+  - it: keeps skill-manager's own GitHub grant with the App's client secret and the generated encryption key
+    set:
+      oauth.enabled: true
       global:
         domain: example.com
         identity:
           issuerUrl: https://dex.example.com
           clientId: platform-client
+          existingSecret: platform-oauth
       github:
         enabled: true
         oauthClient:
@@ -290,7 +359,21 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OAUTH_ENCRYPTION_KEY_FILE
-            value: /etc/skill-manager/oauth-encryption-key/encryption-key
+            value: /etc/mcp-oauth/encryption-key
+      - contains:
+          path: spec.template.spec.volumes[0].projected.sources
+          content:
+            secret:
+              name: skill-manager-oauth-encryption-key
+              items:
+                - key: encryption-key
+                  path: encryption-key
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: github-oauth-client
+            mountPath: /etc/skill-manager/github-oauth-client
+            readOnly: true
       - contains:
           path: spec.template.spec.volumes
           content:
@@ -301,33 +384,19 @@ tests:
               items:
                 - key: client-secret
                   path: client-secret
-      - contains:
-          path: spec.template.spec.volumes
-          content:
-            name: oauth-encryption-key
-            secret:
-              secretName: skill-manager-oauth-key
-              defaultMode: 0440
-              items:
-                - key: encryption-key
-                  path: encryption-key
       - notContains:
           path: spec.template.spec.containers[0].args
           content: --github-token-exchange-endpoint=https://muster.example.com/oauth/token
 
   - it: ends the grant wait before muster's call timeout
     set:
-      oauth:
-        enabled: true
-        existingSecret: platform-oauth
-        encryptionKey:
-          secretKeyRef:
-            name: skill-manager-oauth-key
+      oauth.enabled: true
       global:
         domain: example.com
         identity:
           issuerUrl: https://dex.example.com
           clientId: platform-client
+          existingSecret: platform-oauth
       github:
         enabled: true
         oauthClient:
@@ -341,11 +410,10 @@ tests:
           path: spec.template.spec.containers[0].args
           content: --github-grant-wait=0s
 
-  - it: refuses the OAuth client without what it needs
+  - it: seals the own grant with the installation's encryption key when one is named
     set:
       oauth:
         enabled: true
-        existingSecret: platform-oauth
         encryptionKey:
           secretKeyRef:
             name: skill-manager-oauth-key
@@ -354,6 +422,31 @@ tests:
         identity:
           issuerUrl: https://dex.example.com
           clientId: platform-client
+          existingSecret: platform-oauth
+      github:
+        enabled: true
+        oauthClient:
+          clientID: Iv1.skills
+          existingSecret: skill-manager-github-app-client
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes[0].projected.sources
+          content:
+            secret:
+              name: skill-manager-oauth-key
+              items:
+                - key: encryption-key
+                  path: encryption-key
+
+  - it: refuses the own grant with more than one replica
+    set:
+      oauth.enabled: true
+      global:
+        domain: example.com
+        identity:
+          issuerUrl: https://dex.example.com
+          clientId: platform-client
+          existingSecret: platform-oauth
       github:
         enabled: true
         oauthClient:
@@ -364,16 +457,8 @@ tests:
       - failedTemplate:
           errorMessage: "github.oauthClient keeps grants in memory: set replicaCount to 1"
 
-  - it: refuses the OAuth client without the encryption key
+  - it: refuses the own grant without OAuth
     set:
-      oauth:
-        enabled: true
-        existingSecret: platform-oauth
-      global:
-        domain: example.com
-        identity:
-          issuerUrl: https://dex.example.com
-          clientId: platform-client
       github:
         enabled: true
         oauthClient:
@@ -381,18 +466,16 @@ tests:
           existingSecret: skill-manager-github-app-client
     asserts:
       - failedTemplate:
-          errorMessage: "github.oauthClient needs oauth.encryptionKey.secretKeyRef: it seals the grants, the connect flow and the URL elicitations"
+          errorMessage: "github.oauthClient keys each grant by the caller's verified identity and proves it in the browser with the authorization server's sign-in: set oauth.enabled and oauth.authorizationServer.enabled"
 
-  - it: refuses the OAuth client without the authorization server
+  - it: refuses the own grant without the authorization server
     set:
       oauth:
         enabled: true
-        existingSecret: platform-oauth
         authorizationServer:
           enabled: false
-        encryptionKey:
-          secretKeyRef:
-            name: skill-manager-oauth-key
+        resourceServer:
+          authorizationServers: [https://dex.example.com]
       global:
         domain: example.com
         identity:
@@ -406,3 +489,48 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: "github.oauthClient keys each grant by the caller's verified identity and proves it in the browser with the authorization server's sign-in: set oauth.enabled and oauth.authorizationServer.enabled"
+
+  - it: refuses the own grant without the App's client secret
+    set:
+      oauth.enabled: true
+      global:
+        domain: example.com
+        identity:
+          issuerUrl: https://dex.example.com
+          clientId: platform-client
+          existingSecret: platform-oauth
+      github:
+        enabled: true
+        oauthClient:
+          clientID: Iv1.skills
+    asserts:
+      - failedTemplate:
+          errorMessage: github.oauthClient.existingSecret is required with github.oauthClient.clientID
+
+  - it: refuses the own grant while github.enabled is false
+    set:
+      oauth.enabled: true
+      global:
+        domain: example.com
+        identity:
+          issuerUrl: https://dex.example.com
+          clientId: platform-client
+          existingSecret: platform-oauth
+      github:
+        oauthClient:
+          clientID: Iv1.skills
+          existingSecret: skill-manager-github-app-client
+    asserts:
+      - failedTemplate:
+          errorMessage: "github.oauthClient.clientID is set while github.enabled is false: set github.enabled to check private repositories as the person"
+
+  - it: listens on a changed Service port
+    set:
+      service.port: 9090
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --listen=:9090
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content: {name: http, containerPort: 9090, protocol: TCP}

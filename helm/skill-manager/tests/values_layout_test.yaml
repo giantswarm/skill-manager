@@ -1,6 +1,6 @@
-# The OAuth values on mcp-oauth's layout (oauth.resourceServer,
-# oauth.authorizationServer), the deprecated keys they replace, and the MCP
-# endpoint's allowed hosts and origins.
+# The OAuth values on helm-mcp-lib's layout (oauth.resourceServer,
+# oauth.authorizationServer), the keys it replaced, and the MCP endpoint's
+# allowed hosts and origins.
 #
 # Run with: make helm-test (helm unittest helm/skill-manager)
 suite: values layout
@@ -19,7 +19,8 @@ tests:
           issuerUrl: https://dex.example.com
           clientId: platform-client
           existingSecret: platform-oauth
-      muster.mcpServer.auth.requiredAudiences: [dex-k8s-authenticator, platform-client]
+          kubernetes:
+            audiences: [dex-k8s-authenticator, platform-client]
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env
@@ -31,6 +32,9 @@ tests:
             value: '[{"acceptedTypHeaders":["","JWT"],"allowPrivateIPJWKSHosts":["dex.example.com"],"audiences":["platform-client","dex-k8s-authenticator"],"issuer":"https://dex.example.com","jwksURI":"https://dex.example.com/keys","openIDProvider":true}]'
       - contains:
           path: spec.template.spec.containers[0].env
+          content: {name: OAUTH_REQUIRE_RESOURCE_ACCESS_TOKENS, value: "false"}
+      - contains:
+          path: spec.template.spec.containers[0].env
           content: {name: OAUTH_PROVIDER, value: dex}
       - contains:
           path: spec.template.spec.containers[0].env
@@ -40,101 +44,43 @@ tests:
           content: {name: OAUTH_DEX_CLIENT_ID, value: platform-client}
       - contains:
           path: spec.template.spec.containers[0].env
-          content: {name: OAUTH_DEX_CLIENT_SECRET_FILE, value: /etc/skill-manager/oauth-client/client-secret}
+          content: {name: OAUTH_DEX_CLIENT_SECRET_FILE, value: /etc/mcp-oauth/openid-provider-client-secret}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content: {name: OAUTH_ENABLE_DYNAMIC_CLIENT_REGISTRATION}
       - contains:
-          path: spec.template.spec.volumes
+          path: spec.template.spec.volumes[0].projected.sources
           content:
-            name: oauth-client
             secret:
-              secretName: platform-oauth
-              defaultMode: 0440
+              name: platform-oauth
               items:
                 - key: dex-client-secret
-                  path: client-secret
-      - notContains:
-          path: spec.template.spec.containers[0].args
-          content: --oauth-base-url=https://skill-manager.example.com
+                  path: openid-provider-client-secret
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: oauth, mountPath: /etc/mcp-oauth, readOnly: true}
 
-  - it: maps every deprecated key to the same settings
+  - it: prefers oauth.authorizationServer over global.identity
     set:
       oauth:
         enabled: true
-        baseURL: https://skills.example.com
-        dex:
-          issuerURL: https://dex.example.com
-          clientID: skill-manager
-          caSecret: {name: dex-ca, key: root.pem}
-          allowPrivateURLs: true
-        existingSecret: skill-manager-oauth
-        trustedAudiences: [platform-client]
-        sso:
-          allowPrivateIPs: true
-          allowPrivateIPJWKSHosts: [keys.internal.example]
-        allowPublicClientRegistration: true
-      muster.mcpServer.auth.requiredAudiences: [dex-k8s-authenticator]
-    asserts:
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content: {name: OAUTH_ISSUER, value: https://skills.example.com}
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: OAUTH_TRUSTED_ISSUERS
-            value: '[{"acceptedTypHeaders":["","JWT"],"allowPrivateIPJWKSHosts":["dex.example.com","keys.internal.example"],"audiences":["platform-client","dex-k8s-authenticator"],"caFile":"/etc/skill-manager/idp-ca/root.pem","issuer":"https://dex.example.com","jwksURI":"https://dex.example.com/keys","openIDProvider":true}]'
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content: {name: OAUTH_DEX_CLIENT_ID, value: skill-manager}
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content: {name: OAUTH_DEX_CA_FILE, value: /etc/skill-manager/idp-ca/root.pem}
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content: {name: OAUTH_ALLOW_PUBLIC_CLIENT_REGISTRATION, value: "true"}
-      - contains:
-          path: spec.template.spec.volumes
-          content:
-            name: idp-ca
-            secret:
-              secretName: dex-ca
-              items:
-                - key: root.pem
-                  path: root.pem
-      - contains:
-          path: spec.template.spec.volumes
-          content:
-            name: oauth-client
-            secret:
-              secretName: skill-manager-oauth
-              defaultMode: 0440
-              items:
-                - key: dex-client-secret
-                  path: client-secret
-      - notContains:
-          path: spec.template.spec.containers[0].args
-          content: --allow-private-oauth-urls=true
-      - notContains:
-          path: spec.template.spec.containers[0].args
-          content: --sso-allow-private-ips=true
-
-  - it: prefers the shared layout over the deprecated keys
-    set:
-      oauth:
-        enabled: true
-        baseURL: https://old.example.com
-        dex:
-          issuerURL: https://old-dex.example.com
-          clientID: old-client
-          caSecret: {name: old-ca}
-        existingSecret: old-oauth
         authorizationServer:
           issuer: https://skills.example.com
-          upstream:
+          openIDProvider:
             issuer: https://dex.example.com
             client:
               id: skill-manager
               secretKeyRef: {name: skill-manager-dex, key: secret}
             certificateAuthority:
-              secretKeyRef: {name: dex-ca, key: ca.crt}
+              secretKeyRef: {name: dex-ca, key: root.pem}
+      global:
+        domain: old.example.com
+        identity:
+          issuerUrl: https://old-dex.example.com
+          clientId: old-client
+          existingSecret: old-oauth
+          ca: {secretName: old-ca}
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env
@@ -146,24 +92,24 @@ tests:
           path: spec.template.spec.containers[0].env
           content: {name: OAUTH_DEX_CLIENT_ID, value: skill-manager}
       - contains:
-          path: spec.template.spec.volumes
+          path: spec.template.spec.containers[0].env
+          content: {name: OAUTH_DEX_CA_FILE, value: /etc/mcp-oauth/openid-provider-ca.crt}
+      - contains:
+          path: spec.template.spec.volumes[0].projected.sources
           content:
-            name: oauth-client
             secret:
-              secretName: skill-manager-dex
-              defaultMode: 0440
+              name: skill-manager-dex
               items:
                 - key: secret
-                  path: client-secret
+                  path: openid-provider-client-secret
       - contains:
-          path: spec.template.spec.volumes
+          path: spec.template.spec.volumes[0].projected.sources
           content:
-            name: idp-ca
             secret:
-              secretName: dex-ca
+              name: dex-ca
               items:
-                - key: ca.crt
-                  path: ca.crt
+                - key: root.pem
+                  path: openid-provider-ca.crt
 
   - it: runs as a resource server only, with no client secret
     set:
@@ -192,7 +138,7 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OAUTH_TRUSTED_ISSUERS
-            value: '[{"audiences":["skill-manager"],"caFile":"/etc/skill-manager/trusted-issuer-ca/0/ca.crt","issuer":"https://dex.example.com","jwksURI":"https://dex.example.com/keys","openIDProvider":true}]'
+            value: '[{"audiences":["skill-manager"],"caFile":"/etc/mcp-oauth/trusted-issuer-0-ca.crt","issuer":"https://dex.example.com","jwksURI":"https://dex.example.com/keys","openIDProvider":true}]'
       - notContains:
           path: spec.template.spec.containers[0].env
           any: true
@@ -201,19 +147,14 @@ tests:
           path: spec.template.spec.containers[0].env
           any: true
           content: {name: OAUTH_DEX_CLIENT_SECRET_FILE}
-      - notContains:
-          path: spec.template.spec.volumes
-          any: true
-          content: {name: oauth-client}
       - contains:
-          path: spec.template.spec.volumes
+          path: spec.template.spec.volumes[0].projected.sources
           content:
-            name: trusted-issuer-ca-0
             configMap:
               name: dex-ca
               items:
                 - key: ca.crt
-                  path: ca.crt
+                  path: trusted-issuer-0-ca.crt
 
   - it: refuses a resource server only without the authorization servers MCP clients discover
     set:
@@ -222,7 +163,7 @@ tests:
         authorizationServer:
           enabled: false
           issuer: https://skills.example.com
-          upstream:
+          openIDProvider:
             issuer: https://dex.example.com
             client:
               id: skill-manager
@@ -233,39 +174,54 @@ tests:
   - it: refuses OAuth without an issuer
     set:
       oauth.enabled: true
-      oauth.existingSecret: skill-manager-oauth
     asserts:
       - failedTemplate:
-          errorMessage: oauth.authorizationServer.issuer is required when oauth.enabled (or set global.domain)
+          errorMessage: oauth.authorizationServer.issuer is required (or set global.domain)
 
   - it: renders the initial access token dynamic client registration requires
     set:
       oauth:
         enabled: true
-        existingSecret: skill-manager-oauth
         authorizationServer:
           issuer: https://skills.example.com
-          upstream:
+          openIDProvider:
             issuer: https://dex.example.com
             client:
               id: skill-manager
+              secretKeyRef: {name: skill-manager-oauth}
           dynamicClientRegistration:
             initialAccessToken:
               secretKeyRef: {name: registration, key: token}
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env
-          content: {name: OAUTH_INITIAL_ACCESS_TOKEN_FILE, value: /etc/skill-manager/oauth-registration/token}
+          content: {name: OAUTH_INITIAL_ACCESS_TOKEN_FILE, value: /etc/mcp-oauth/initial-access-token}
       - contains:
-          path: spec.template.spec.volumes
+          path: spec.template.spec.volumes[0].projected.sources
           content:
-            name: oauth-registration
             secret:
-              secretName: registration
-              defaultMode: 0440
+              name: registration
               items:
                 - key: token
-                  path: token
+                  path: initial-access-token
+
+  - it: turns dynamic client registration off
+    set:
+      oauth:
+        enabled: true
+        authorizationServer:
+          dynamicClientRegistration:
+            enabled: false
+      global:
+        domain: example.com
+        identity:
+          issuerUrl: https://dex.example.com
+          clientId: platform-client
+          existingSecret: platform-oauth
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OAUTH_ENABLE_DYNAMIC_CLIENT_REGISTRATION, value: "false"}
 
   - it: passes the MCP endpoint's allowed hosts and trusted origins
     set:
@@ -290,3 +246,63 @@ tests:
           path: spec.template.spec.containers[0].env
           any: true
           content: {name: MCP_ALLOWED_ORIGINS}
+
+  - it: refuses the removed oauth.baseURL
+    set:
+      oauth.baseURL: https://skills.example.com
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses the removed oauth.dex block
+    set:
+      oauth.dex.issuerURL: https://dex.example.com
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses the removed oauth.existingSecret
+    set:
+      oauth.existingSecret: skill-manager-oauth
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses the removed oauth.trustedAudiences
+    set:
+      oauth.trustedAudiences: [platform-client]
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses the removed oauth.sso block
+    set:
+      oauth.sso.allowPrivateIPJWKSHosts: [keys.internal.example]
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses the removed oauth.allowPublicClientRegistration
+    set:
+      oauth.allowPublicClientRegistration: true
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses the renamed oauth.authorizationServer.upstream
+    set:
+      oauth.authorizationServer.upstream.issuer: https://dex.example.com
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses the removed serviceToken
+    set:
+      serviceToken.secretName: skill-manager-service
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses the removed networkPolicy.gatewayPeers
+    set:
+      networkPolicy.gatewayPeers: []
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses the moved serviceMonitor
+    set:
+      serviceMonitor.enabled: true
+    asserts:
+      - failedTemplate: {}

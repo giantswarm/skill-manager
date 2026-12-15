@@ -1,5 +1,4 @@
-# The install notes: the trusted issuers, and each deprecated value set with
-# its replacement.
+# The install notes: the endpoints, who may call, and the warnings.
 #
 # Run with: make helm-test (helm unittest helm/skill-manager)
 suite: notes
@@ -9,49 +8,38 @@ release:
   name: skill-manager
   namespace: agent-platform
 tests:
-  - it: names each deprecated value set and its replacement
-    set:
-      oauth:
-        enabled: true
-        baseURL: https://skills.example.com
-        dex:
-          issuerURL: https://dex.example.com
-          clientID: skill-manager
-        existingSecret: skill-manager-oauth
-        sso:
-          allowPrivateIPs: true
+  - it: names the endpoints and warns that OAuth is off
     asserts:
       - matchRegexRaw:
-          pattern: "oauth.baseURL: use oauth.authorizationServer.issuer"
+          pattern: "MCP : http://skill-manager.agent-platform.svc.cluster.local:8080/mcp"
       - matchRegexRaw:
-          pattern: "oauth.dex.issuerURL: use oauth.authorizationServer.upstream.issuer"
+          pattern: "WARNING: oauth.enabled is off"
+
+  - it: names this server and the trusted OpenID Provider with its audiences
+    set:
+      oauth.enabled: true
+      global:
+        domain: example.com
+        identity:
+          issuerUrl: https://dex.example.com
+          clientId: skill-manager
+          existingSecret: platform-oauth
+    asserts:
       - matchRegexRaw:
-          pattern: "oauth.sso.allowPrivateIPs: use nothing: it has no effect"
+          pattern: "this server \\(https://skill-manager.example.com\\) or a trusted issuer"
       - matchRegexRaw:
           pattern: "https://dex.example.com for skill-manager"
 
-  - it: names no deprecated value on the shared layout
+  - it: names the deprecated static token
     set:
-      oauth:
-        enabled: true
-        authorizationServer:
-          issuer: https://skills.example.com
-          upstream:
-            issuer: https://dex.example.com
-            client:
-              id: skill-manager
-              secretKeyRef: {name: skill-manager-dex}
+      github.tokenSecret.name: skills-token
     asserts:
-      - notMatchRegexRaw:
-          pattern: Deprecated values
+      - matchRegexRaw:
+          pattern: "DEPRECATED: github.tokenSecret"
 
-  - it: names the deprecated NetworkPolicy namespaces
+  - it: warns that issued tokens live in one replica
     set:
-      networkPolicy:
-        ingressNamespaces: [kagent]
-        metricsNamespaces: [monitoring]
+      replicaCount: 2
     asserts:
       - matchRegexRaw:
-          pattern: "networkPolicy.ingressNamespaces: use a networkPolicy.gatewayPeers entry with a namespaceSelector"
-      - matchRegexRaw:
-          pattern: "networkPolicy.metricsNamespaces: use a networkPolicy.metricsPeers entry"
+          pattern: "With 2 replicas, tokens this server issues itself"
