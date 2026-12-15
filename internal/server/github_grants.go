@@ -167,7 +167,7 @@ func (g *GitHubGrants) bind(o *oauthRuntime, issuer string, mux *http.ServeMux) 
 		Store:   backend.ThirdPartyGrantStore(),
 		KeyRing: grantRing,
 		ClientRegistrations: []thirdparty.ClientRegistration{
-			{Name: githubRegistration, Provider: provider, DisplayName: "GitHub", Issuer: github.Issuer},
+			{Name: githubRegistration, Provider: provider, DisplayName: "GitHub"},
 		},
 		Auditor:    auditor,
 		ConnectURL: flow.URL,
