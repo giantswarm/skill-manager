@@ -31,8 +31,8 @@ import (
 // redirection endpoint (RFC 6749 section 3.1.2) registered as the GitHub
 // App's callback URL.
 const (
-	ConnectPath     = "/connect/github"
-	RedirectionPath = "/connect/github/redirection"
+	ConnectPath  = "/connect/github"
+	CallbackPath = "/connect/github/callback"
 )
 
 // githubRegistration names skill-manager's GitHub App among its third-party
@@ -138,7 +138,7 @@ func (g *GitHubGrants) bind(o *oauthRuntime, issuer string, mux *http.ServeMux) 
 	provider, err := github.NewProvider(&github.Config{
 		ClientID:     g.config.ClientID,
 		ClientSecret: strings.TrimSpace(string(secret)),
-		RedirectURL:  base.JoinPath(RedirectionPath).String(),
+		RedirectURL:  base.JoinPath(CallbackPath).String(),
 	})
 	if err != nil {
 		return fmt.Errorf("GitHub provider: %w", err)
@@ -182,7 +182,7 @@ func (g *GitHubGrants) bind(o *oauthRuntime, issuer string, mux *http.ServeMux) 
 		return cleanup(ctx)
 	}
 	mux.Handle(ConnectPath, flow.Handler(grants))
-	mux.Handle(RedirectionPath, flow.RedirectionHandler(grants))
+	mux.Handle(CallbackPath, flow.RedirectionHandler(grants))
 	g.runtime.Store(&grantRuntime{server: o.server, grants: grants, flow: flow})
 	return nil
 }

@@ -86,7 +86,7 @@ github:
     # and asks for a missing one with a URL mode elicitation of its connect
     # URL, `<oauth issuer>/connect/github`, where the person signs in as
     # themselves and authorizes the App. Register
-    # `<oauth issuer>/connect/github/redirection` as the App's callback URL.
+    # `<oauth issuer>/connect/github/callback` as the App's callback URL.
     # With `tokenExchange` too, muster's grant is used when skill-manager
     # holds none. Grants are kept in memory, so `replicaCount` must be 1 and
     # a restart asks again. A 2025-11-25 MCP session is then kept, bound to
