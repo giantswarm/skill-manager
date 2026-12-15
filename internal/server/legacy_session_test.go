@@ -71,7 +71,7 @@ func TestLegacyClientIsAskedWithTheConnectURLInItsSession(t *testing.T) {
 	answer := post(alice, session, call)
 	require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
 	require.Contains(t, answer.Body.String(), `"code":-32042`, "a URL elicitation required error, not a tool error")
-	require.Contains(t, answer.Body.String(), "https://skill-manager.example"+ConnectPath)
+	require.Contains(t, answer.Body.String(), "https://skill-manager.example/connect/github")
 
 	someoneElse := idp.idTokenWith(t, []string{"agent-platform"}, map[string]any{"sub": "sub-someone-else"})
 	require.Equal(t, http.StatusNotFound, post(someoneElse, session, call).Code, "the session serves its own caller only")

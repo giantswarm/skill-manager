@@ -320,9 +320,9 @@ func TestServerServesTheConnectFlowOnTheIssuer(t *testing.T) {
 	connectURL, err := url.Parse(grant.ConnectURL)
 	require.NoError(t, err)
 	require.Equal(t, "skill-manager.example", connectURL.Host)
-	require.Equal(t, ConnectPath, connectURL.Path)
+	require.Equal(t, "/connect/github", connectURL.Path)
 
-	for _, path := range []string{ConnectPath, CallbackPath} {
+	for _, path := range []string{"/connect/github", "/connect/github/callback"} {
 		recorder := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "https://skill-manager.example"+path, nil))
 		require.Equal(t, http.StatusBadRequest, recorder.Code, "%s without its link or state is refused, not unauthorized: %s", path, recorder.Body)

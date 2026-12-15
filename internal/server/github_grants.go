@@ -27,16 +27,10 @@ import (
 	"github.com/giantswarm/skill-manager/internal/identity"
 )
 
-// The connect flow's paths on this server's issuer: the connect URL, and the
-// redirection endpoint (RFC 6749 section 3.1.2) registered as the GitHub
-// App's callback URL.
-const (
-	ConnectPath  = "/connect/github"
-	CallbackPath = "/connect/github/callback"
-)
-
 // githubRegistration names skill-manager's GitHub App among its third-party
-// client registrations (thirdparty.GrantKey.Client).
+// client registrations (thirdparty.GrantKey.Client). The connect flow serves
+// it at <issuer>/connect/github, with its redirection endpoint, the App's
+// callback URL, at <issuer>/connect/github/callback.
 const githubRegistration = "github"
 
 // resourceName names this server on the connect pages.
@@ -131,17 +125,9 @@ func (g *GitHubGrants) bind(o *oauthRuntime, issuer string, mux *http.ServeMux) 
 	if err != nil || strings.TrimSpace(string(secret)) == "" {
 		return errors.New("skill-manager's GitHub grants: the GitHub App's client secret file is unreadable or empty")
 	}
-	base, err := url.Parse(strings.TrimRight(issuer, "/"))
+	base, err := url.Parse(issuer)
 	if err != nil || base.Scheme != "https" || base.Host == "" {
 		return errors.New("skill-manager's GitHub grants need an https OAuth issuer: the connect URL is served on it")
-	}
-	provider, err := github.NewProvider(&github.Config{
-		ClientID:     g.config.ClientID,
-		ClientSecret: strings.TrimSpace(string(secret)),
-		RedirectURL:  base.JoinPath(CallbackPath).String(),
-	})
-	if err != nil {
-		return fmt.Errorf("GitHub provider: %w", err)
 	}
 	grantRing, err := oauthconfig.NewThirdPartyGrantKeyRingFromEnv()
 	if err != nil {
@@ -153,7 +139,7 @@ func (g *GitHubGrants) bind(o *oauthRuntime, issuer string, mux *http.ServeMux) 
 	}
 	auditor := security.NewAuditor(g.log, true)
 	flow, err := connect.New(connect.Config{
-		URL:          base.JoinPath(ConnectPath),
+		Issuer:       base,
 		ResourceName: resourceName,
 		Identity:     o.server,
 		KeyRing:      connectRing,
@@ -164,15 +150,33 @@ func (g *GitHubGrants) bind(o *oauthRuntime, issuer string, mux *http.ServeMux) 
 	if err != nil {
 		return err
 	}
-	backend := memory.New(memory.WithLogger(g.log))
-	grants, err := thirdparty.NewGrants(thirdparty.GrantsConfig{
-		Store:               backend.ThirdPartyGrantStore(),
-		KeyRing:             grantRing,
-		ClientRegistrations: []thirdparty.ClientRegistration{{Name: githubRegistration, Provider: provider, DisplayName: "GitHub"}},
-		Auditor:             auditor,
-		ConnectURL:          flow.URL,
+	redirectURL, err := flow.RedirectURL(githubRegistration)
+	if err != nil {
+		return err
+	}
+	provider, err := github.NewProvider(&github.Config{
+		ClientID:     g.config.ClientID,
+		ClientSecret: strings.TrimSpace(string(secret)),
+		RedirectURL:  redirectURL,
 	})
 	if err != nil {
+		return fmt.Errorf("GitHub provider: %w", err)
+	}
+	backend := memory.New(memory.WithLogger(g.log))
+	grants, err := thirdparty.NewGrants(thirdparty.GrantsConfig{
+		Store:   backend.ThirdPartyGrantStore(),
+		KeyRing: grantRing,
+		ClientRegistrations: []thirdparty.ClientRegistration{
+			{Name: githubRegistration, Provider: provider, DisplayName: "GitHub", Issuer: github.Issuer},
+		},
+		Auditor:    auditor,
+		ConnectURL: flow.URL,
+	})
+	if err != nil {
+		backend.Stop()
+		return err
+	}
+	if err := flow.Handle(mux, grants); err != nil {
 		backend.Stop()
 		return err
 	}
@@ -181,8 +185,6 @@ func (g *GitHubGrants) bind(o *oauthRuntime, issuer string, mux *http.ServeMux) 
 		backend.Stop()
 		return cleanup(ctx)
 	}
-	mux.Handle(ConnectPath, flow.Handler(grants))
-	mux.Handle(CallbackPath, flow.RedirectionHandler(grants))
 	g.runtime.Store(&grantRuntime{server: o.server, grants: grants, flow: flow})
 	return nil
 }
