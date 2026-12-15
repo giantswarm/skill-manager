@@ -15,7 +15,7 @@ Owns the Agent Platform's skill sources, lists their skills and pins skills and 
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| replicaCount | int | `1` | Number of replicas. The server keeps no MCP session state and every replica validates forwarded Dex tokens, so two or more are fine for muster, agent-manager and the portal; each keeps its own discovery cache. Tokens the server issues itself (a client signing in to it directly) live in one replica's memory and fail on another. |
+| replicaCount | int | `1` | Number of replicas. Without `github.oauthClient` the server keeps no MCP session state and every replica validates forwarded Dex tokens, so two or more are fine for muster, agent-manager and the portal; each keeps its own discovery cache. Tokens the server issues itself (a client signing in to it directly) live in one replica's memory and fail on another. With `github.oauthClient` it must be 1: the GitHub grants and the 2025-11-25 MCP sessions live in that replica's memory. |
 | revisionHistoryLimit | int | `3` | Number of old ReplicaSets retained for rollback. |
 | image.registry | string | `"gsoci.azurecr.io"` | Image registry. |
 | image.repository | string | `"giantswarm/skill-manager"` | Image repository. |
