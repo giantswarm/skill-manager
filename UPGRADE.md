@@ -3,15 +3,15 @@
 What an operator has to do or decide when upgrading, newest first. The
 release notes on GitHub list every change; this file covers the actions.
 
-A section is headed with the version that ships it (`## 0.6.0 — <title>`).
+A section is headed with the version that ships it (`## v0.6.0 — <title>`).
 A pull request that adds notes heads them `## Next — <title>`; the release
 renames each `Next` to its version.
 
-## Next — chart rendered with helm-mcp-lib
+## v0.6.0 — chart rendered with helm-mcp-lib
 
 The chart renders its Deployment, OAuth settings, Service, ServiceAccount,
 HTTPRoute, ServiceMonitor, MCPServer and NetworkPolicy with
-[helm-mcp-lib](https://github.com/giantswarm/helm-mcp-lib) 0.8.1, and its
+[helm-mcp-lib](https://github.com/giantswarm/helm-mcp-lib) 0.9.0, and its
 values schema refuses every key below.
 
 | Removed | Use |
@@ -37,9 +37,12 @@ values schema refuses every key below.
   name a Secret managed outside the chart.
 - **muster signs in.** The MCPServer no longer forwards the person's Dex ID
   token: muster signs in to skill-manager's own authorization server and files
-  the grant under the person (`grantScope: subject`). Tokens skill-manager
-  issues live in one replica's memory, so muster's connection needs
-  `replicaCount: 1`. With `github.tokenExchange`, the MCPServer names its
+  the grant under the person (`grantScope: subject`). Keep `replicaCount: 1`
+  for MCP sessions and in-flight grant waits. Set
+  `oauth.authorizationServer.storage.type: valkey` to keep OAuth tokens and
+  GitHub grants across pod restarts. Configure
+  `oauth.authorizationServer.storage.valkey.username` and `keyPrefix` for a
+  dedicated Valkey ACL user and key prefix. With `github.tokenExchange`, the MCPServer names its
   `audience` under `auth.providerApps` only while
   `muster.mcpServer.auth.forwardToken` is true. muster's broker exchanges
   only the person's ID token, so MCP calls through muster no longer read
@@ -54,7 +57,7 @@ values schema refuses every key below.
   `GOMEMLIMIT` and `GOGC` are set from `goSettings`. The container's
   resources are helm-mcp-lib's defaults.
 
-## Next — chart values on model-manager's layout
+## v0.5.0 — chart values on model-manager's layout
 
 The chart takes mcp-oauth's value names for MCP servers (`oauth.resourceServer`,
 `oauth.authorizationServer`). The old names keep working, deprecated; the install
