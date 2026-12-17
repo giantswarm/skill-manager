@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"strings"
 
-	"github.com/giantswarm/skill-manager/internal/identity"
 	"github.com/giantswarm/skill-manager/internal/skills"
 )
 
@@ -54,10 +53,8 @@ func (s *Service) allowContent(ctx context.Context, repoURL, commit, dir string)
 	if !s.skills.Holds(repoURL, dir) {
 		return "", "", fmt.Errorf("%w: %s at %q is in no configured skill source", ErrInvalid, repoURL, dir)
 	}
-	if !identity.IsService(ctx) {
-		if err := s.requireReadable(ctx, repoURL, s.lazyGrant()); err != nil {
-			return "", "", classify(err)
-		}
+	if err := s.requireReadable(ctx, repoURL, s.lazyGrant()); err != nil {
+		return "", "", classify(err)
 	}
 	return strings.ToLower(commit), dir, nil
 }

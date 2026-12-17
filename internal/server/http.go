@@ -101,7 +101,7 @@ func New(cfg Config, rest *api.REST, mcpSrv *mcpserver.MCPServer, log *slog.Logg
 
 	if mcpSrv != nil {
 		s.mcp = mcpserver.NewStreamableHTTPServer(mcpSrv, s.mcpSessions(cfg)...)
-		protected, err := httpx.ProtectOriginWith(s.guardMCP(s.mcp), cfg.Origins)
+		protected, err := httpx.ProtectOriginWith(s.guard(s.mcp), cfg.Origins)
 		if err != nil {
 			return nil, fmt.Errorf("MCP origin policy: %w", err)
 		}
@@ -164,24 +164,16 @@ func traced(mux *http.ServeMux) http.Handler {
 	)
 }
 
-// guard requires an authenticated caller on the REST API when OAuth is on.
+// guard requires an authenticated caller when OAuth is on.
 func (s *Server) guard(next http.Handler) http.Handler {
-	if s.oauth == nil {
-		return next
-	}
-	return s.oauth.protectREST(next)
-}
-
-// maxMCPBodyBytes bounds an MCP request body, as the REST API bounds its own.
-const maxMCPBodyBytes = 1 << 20
-
-// guardMCP is guard for the MCP endpoint: the IdP ID token as the bearer.
-func (s *Server) guardMCP(next http.Handler) http.Handler {
 	if s.oauth == nil {
 		return next
 	}
 	return s.oauth.protect(next)
 }
+
+// maxMCPBodyBytes bounds an MCP request body, as the REST API bounds its own.
+const maxMCPBodyBytes = 1 << 20
 
 // Handler exposes the mux (tests).
 func (s *Server) Handler() http.Handler { return s.http.Handler }

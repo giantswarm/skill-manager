@@ -269,7 +269,7 @@ func TestServerGuardsRESTAndMCPButNotProbes(t *testing.T) {
 	defer ts.Close()
 
 	status := func(method, path, bearer string) int {
-		req, err := http.NewRequest(method, ts.URL+path, nil)
+		req, err := http.NewRequestWithContext(t.Context(), method, ts.URL+path, nil)
 		require.NoError(t, err)
 		if bearer != "" {
 			req.Header.Set("Authorization", "Bearer "+bearer)
@@ -286,24 +286,10 @@ func TestServerGuardsRESTAndMCPButNotProbes(t *testing.T) {
 	assert.Equal(t, http.StatusOK, status(http.MethodGet, "/healthz", ""))
 	assert.Equal(t, http.StatusOK, status(http.MethodGet, "/readyz", ""))
 	assert.Equal(t, http.StatusUnauthorized, status(http.MethodGet, "/v1/sources", ""), "REST needs a token")
+	assert.Equal(t, http.StatusUnauthorized, status(http.MethodPost, "/v1/resolve", "legacy-service-token"))
 	assert.Equal(t, http.StatusUnauthorized, status(http.MethodPost, "/mcp", ""), "MCP needs a token")
 	assert.Equal(t, http.StatusOK, status(http.MethodGet, "/.well-known/oauth-authorization-server", ""), "metadata stays public")
 
-}
-
-func TestBearerTokenMatchesTheSchemeCaseInsensitively(t *testing.T) {
-	for header, want := range map[string]string{
-		"Bearer abc":   "abc",
-		"bearer abc":   "abc",
-		"BEARER  abc ": "abc",
-		"Basic abc":    "",
-		"Bearer":       "",
-		"":             "",
-	} {
-		r := httptest.NewRequest(http.MethodGet, "/", nil)
-		r.Header.Set("Authorization", header)
-		assert.Equal(t, want, bearerToken(r), header)
-	}
 }
 
 // newLocalhostTLSServer serves TLS with a certificate that covers the

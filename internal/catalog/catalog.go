@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/giantswarm/skill-manager/internal/identity"
 	"github.com/giantswarm/skill-manager/internal/oci"
 	"github.com/giantswarm/skill-manager/internal/skills"
 )
@@ -101,7 +100,7 @@ func (s *Service) Sources(ctx context.Context) ([]Source, Withheld, error) {
 			switch {
 			case err != nil:
 				out[i].Error = err.Error()
-			case head.Private && !identity.IsService(ctx):
+			case head.Private:
 				if err := s.requireReadable(ctx, src.URL, grant); err != nil {
 					hidden[i] = withheldFor(err)
 					return
@@ -151,10 +150,10 @@ type Listing struct {
 
 // List discovers the skills of every configured source, or of source alone
 // (any github.com repository URL; a configured one keeps its ref and path). A
-// private repository is listed only to a caller who can read it (and to the
-// platform's service caller). A configured one the caller cannot read is
-// counted in Withheld, without its URL; one the caller named gets its URL
-// and why its skills are withheld. Listing never asks for a GitHub grant.
+// private repository is listed only to a caller who can read it. A configured
+// one the caller cannot read is counted in Withheld, without its URL. For a
+// source the caller named, the result gives its URL and why its skills are
+// withheld. Listing never asks for a GitHub grant.
 func (s *Service) List(ctx context.Context, source string, refresh bool) (*Listing, error) {
 	res, err := s.skills.List(ctx, source, "", refresh)
 	if err != nil {
@@ -180,7 +179,7 @@ func (s *Service) List(ctx context.Context, source string, refresh bool) (*Listi
 // the same answer: the listing does not tell which private repositories
 // exist.
 func (s *Service) visible(ctx context.Context, repo skills.Repository, grant *lazyGrant) (skills.Repository, *withheldEntry) {
-	if identity.IsService(ctx) || (!repo.Private && repo.Error == "") {
+	if !repo.Private && repo.Error == "" {
 		return repo, nil
 	}
 	err := s.requireReadable(ctx, repo.RepoURL, grant)
@@ -264,7 +263,7 @@ func (e *ItemError) Unwrap() error { return e.Err }
 // ref (none given: the ref of the configured source holding its path, else
 // the default branch; a commit given stays), an OCI item to its digest. The
 // person must be able to read every git repository (requireReadable: GitHub
-// decides about a private one; the platform's service caller is exempt), and
+// decides about a private one), and
 // every path must exist at its commit. The first refused item fails the
 // whole request.
 func (s *Service) Resolve(ctx context.Context, req Request) (*Request, error) {
@@ -282,7 +281,7 @@ func (s *Service) Resolve(ctx context.Context, req Request) (*Request, error) {
 			l.items[i] = cleaned
 		}
 	}
-	r := &resolution{svc: s, grant: s.lazyGrant(), service: identity.IsService(ctx), heads: map[string]string{}, readable: map[string]error{}, paths: map[string]bool{}}
+	r := &resolution{svc: s, grant: s.lazyGrant(), heads: map[string]string{}, readable: map[string]error{}, paths: map[string]bool{}}
 	out := &Request{}
 	var err error
 	if out.Skills, err = r.pin(ctx, "skills", req.Skills); err != nil {
@@ -341,9 +340,8 @@ func validate(it Item, skill bool) (Item, error) {
 // looked up once, however many items share it. Its items are pinned one
 // after another.
 type resolution struct {
-	svc     *Service
-	grant   *lazyGrant
-	service bool
+	svc   *Service
+	grant *lazyGrant
 
 	heads    map[string]string
 	readable map[string]error
@@ -416,9 +414,6 @@ func (r *resolution) item(ctx context.Context, it Item, plugin bool) (Item, erro
 }
 
 func (r *resolution) requireReadable(ctx context.Context, url string) error {
-	if r.service {
-		return nil
-	}
 	err, seen := r.readable[url]
 	if !seen {
 		err = r.svc.requireReadable(ctx, url, r.grant)

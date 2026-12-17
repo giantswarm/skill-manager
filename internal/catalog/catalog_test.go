@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/giantswarm/skill-manager/internal/catalog/catalogtest"
-	"github.com/giantswarm/skill-manager/internal/identity"
 	"github.com/giantswarm/skill-manager/internal/skills"
 )
 
@@ -211,18 +210,6 @@ func TestResolveRequiresAClaudeFormatPluginWhenAsked(t *testing.T) {
 
 	_, err = svc.Resolve(t.Context(), Request{Skills: []Item{{Name: "x", Git: &Git{URL: catalogtest.SkillsRepo}, ClaudeFormat: &yes}}})
 	require.ErrorIs(t, err, ErrInvalid, "claudeFormat is for plugins")
-}
-
-// The platform's own service caller (agent-manager's migrate) rewrites
-// existing pins: it is not a person, so no readability check applies.
-func TestResolveForTheServiceCallerSkipsTheReadabilityCheck(t *testing.T) {
-	svc, p := newService()
-	got, err := svc.Resolve(identity.ContextWithService(t.Context()), Request{Skills: []Item{gitSkill("x", catalogtest.PrivateRepo, "", "")}})
-	require.NoError(t, err)
-	assert.Equal(t, catalogtest.MainHead, got.Skills[0].Git.Commit)
-	for _, c := range p.Calls() {
-		assert.NotContains(t, c, "readable")
-	}
 }
 
 // Paths are cleaned as source paths are: "." is the root, a trailing or
