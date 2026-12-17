@@ -7,7 +7,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/giantswarm/skill-manager/internal/catalog/catalogtest"
-	"github.com/giantswarm/skill-manager/internal/identity"
 	"github.com/giantswarm/skill-manager/internal/skills"
 )
 
@@ -58,9 +57,7 @@ func TestSkillContentRefusals(t *testing.T) {
 
 func TestSkillContentOfAPrivateRepositoryForItsReaders(t *testing.T) {
 	svc := contentService()
-	_, err := asAlice(contentService()).Skill(t.Context(), catalogtest.PrivateRepo, catalogtest.MainHead, "x")
-	require.NoError(t, err)
-	_, err = svc.Skill(identity.ContextWithService(t.Context()), catalogtest.PrivateRepo, catalogtest.MainHead, "x")
+	_, err := asAlice(svc).Skill(t.Context(), catalogtest.PrivateRepo, catalogtest.MainHead, "x")
 	require.NoError(t, err)
 }
 

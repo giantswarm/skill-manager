@@ -132,18 +132,6 @@ func TestServeGitHubGrantWait(t *testing.T) {
 	assert.Equal(t, 5*time.Second, parse(t, "--github-grant-wait=5s").grantWait)
 }
 
-// The service token reaches the REST guard.
-func TestServeServiceToken(t *testing.T) {
-	dexEnvironment(t)
-	t.Setenv("SKILL_MANAGER_SERVICE_TOKEN", "s3cret")
-	cfg, err := parse(t, "--enable-oauth").serverConfig(slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
-	assert.Equal(t, "s3cret", cfg.OAuth.ServiceToken)
-
-	_, err = parse(t).serverConfig(slog.New(slog.DiscardHandler))
-	assert.ErrorContains(t, err, "--enable-oauth", "a service token without OAuth guards nothing")
-}
-
 // The MCP endpoint's allowed hosts and trusted origins come from
 // MCP_ALLOWED_HOSTS and MCP_ALLOWED_ORIGINS.
 func TestServeOriginPolicy(t *testing.T) {
@@ -175,16 +163,6 @@ func TestServeFlagWinsOverAnUnparsableEnvironment(t *testing.T) {
 	require.NoError(t, cmd.Flags().Parse([]string{"--cache-ttl=5m"}))
 	require.NoError(t, o.envErr())
 	assert.Equal(t, 5*time.Minute, o.cacheTTL)
-}
-
-// The service token is trimmed: a Secret written with a trailing newline
-// still matches.
-func TestServeTrimsTheServiceToken(t *testing.T) {
-	dexEnvironment(t)
-	t.Setenv("SKILL_MANAGER_SERVICE_TOKEN", "s3cret\n")
-	cfg, err := parse(t, "--enable-oauth").serverConfig(slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
-	assert.Equal(t, "s3cret", cfg.OAuth.ServiceToken)
 }
 
 // parseServe builds the serve command and validates its environment as the

@@ -238,7 +238,7 @@ func (p *privateIdP) config(t *testing.T, jwksHosts ...string) OAuthConfig {
 }
 
 // callThroughChain sends one REST request with bearer through the production
-// newOAuth and protectREST chain and returns the status and the caller seen.
+// newOAuth and protect chain and returns the status and the caller seen.
 func callThroughChain(t *testing.T, cfg OAuthConfig, bearer string) (int, string) {
 	t.Helper()
 	o, err := newOAuth(cfg, "/mcp", quiet())
@@ -249,7 +249,7 @@ func callThroughChain(t *testing.T, cfg OAuthConfig, bearer string) (int, string
 		o.shutdown(ctx)
 	})
 	var caller string
-	h := o.protectREST(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := o.protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if id, ok := identity.FromContext(r.Context()); ok {
 			caller = id.String()
 		}

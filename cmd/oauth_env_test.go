@@ -117,16 +117,6 @@ func clearOAuthEnvironment(t *testing.T) {
 	}
 }
 
-// dexEnvironment sets the OAUTH_* variables of a Dex-backed resource server.
-func dexEnvironment(t *testing.T) {
-	t.Helper()
-	clearOAuthEnvironment(t)
-	for name, value := range map[string]string{"OAUTH_ISSUER": "https://sm.example.com", "OAUTH_DEX_ISSUER_URL": "https://dex.example.com",
-		"OAUTH_DEX_CLIENT_ID": "skill-manager", "OAUTH_DEX_CLIENT_SECRET": "secret", "OAUTH_TRUSTED_AUDIENCES": "agent-platform"} {
-		t.Setenv(name, value)
-	}
-}
-
 // The environment the chart renders with oauth.authorizationServer.enabled
 // false loads: no provider, no Dex client, only the trusted issuer.
 func TestLoadOAuthSettingsResourceServerOnly(t *testing.T) {

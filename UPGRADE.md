@@ -7,6 +7,14 @@ A section is headed with the version that ships it (`## v0.6.0 — <title>`).
 A pull request that adds notes heads them `## Next — <title>`; the release
 renames each `Next` to its version.
 
+## Next — authenticated callers for REST skill resolution
+
+Remove `--service-token` and `SKILL_MANAGER_SERVICE_TOKEN` from standalone
+skill-manager deployments. With OAuth enabled, `POST /v1/resolve` requires
+the person's bearer token, and private repositories require their GitHub
+grant. Agent Platform installations use the Generic chart 1.x to 2.x
+migration, which does not call this endpoint.
+
 ## v0.6.0 — chart rendered with helm-mcp-lib
 
 The chart renders its Deployment, OAuth settings, Service, ServiceAccount,

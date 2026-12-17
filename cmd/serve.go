@@ -50,7 +50,6 @@ type serveOptions struct {
 	githubExchangeSecretFile string
 	githubExchangeAudience   string
 	githubExchangeCAFile     string
-	serviceToken             string
 	ociRegistries            string
 
 	oauthEnabled                  bool
@@ -121,7 +120,6 @@ environment variable named next to it; flags win over the environment.`,
 	f.StringVar(&o.githubExchangeAudience, "github-token-exchange-audience", envOr("SKILL_MANAGER_GITHUB_TOKEN_EXCHANGE_AUDIENCE", ""), "RFC 8693 audience that releases the person's grant, also the App named in grant_required answers and listings (SKILL_MANAGER_GITHUB_TOKEN_EXCHANGE_AUDIENCE)")
 	f.StringVar(&o.githubExchangeCAFile, "github-token-exchange-ca-file", envOr("SKILL_MANAGER_GITHUB_TOKEN_EXCHANGE_CA_FILE", ""), "Additional CA bundle for token exchange (SKILL_MANAGER_GITHUB_TOKEN_EXCHANGE_CA_FILE)")
 	f.StringVar(&o.ociRegistries, "oci-registries", envOr("SKILL_MANAGER_OCI_REGISTRIES", strings.Join(oci.DefaultHosts, ",")), "Comma-separated OCI registry hosts (host or host:port) an OCI skill or plugin may come from; no other registry, and none by IP address, is asked. Empty: none (SKILL_MANAGER_OCI_REGISTRIES)")
-	f.StringVar(&o.serviceToken, "service-token", envOr("SKILL_MANAGER_SERVICE_TOKEN", ""), "A bearer the REST API admits as the platform's own service caller, no person: agent-manager's migrate, which has no caller; no readability check applies to it. Prefer the environment (SKILL_MANAGER_SERVICE_TOKEN). Needs --enable-oauth")
 	f.BoolVar(&o.oauthEnabled, "enable-oauth", envBool(o.envErrs, "enable-oauth", "SKILL_MANAGER_OAUTH_ENABLED", false), "Require an OAuth 2.1 bearer token on the MCP endpoint and the REST API (mcp-oauth, configured by the OAUTH_* variables) (SKILL_MANAGER_OAUTH_ENABLED)")
 	f.StringVar(&o.oauthBaseURL, "oauth-base-url", envOr("SKILL_MANAGER_OAUTH_BASE_URL", ""), "Deprecated: set OAUTH_ISSUER. Public base URL of this server (SKILL_MANAGER_OAUTH_BASE_URL)")
 	f.StringVar(&o.dexIssuerURL, "dex-issuer-url", envOr("DEX_ISSUER_URL", ""), "Deprecated: set OAUTH_DEX_ISSUER_URL. Dex issuer URL (DEX_ISSUER_URL)")
@@ -172,9 +170,6 @@ func (o *serveOptions) serverConfig(log *slog.Logger) (server.Config, error) {
 	if err := validateGitHubOAuthClient(o); err != nil {
 		return server.Config{}, err
 	}
-	if strings.TrimSpace(o.serviceToken) != "" && !o.oauthEnabled {
-		return server.Config{}, errors.New("--service-token needs --enable-oauth: without it the API admits everyone")
-	}
 	if !o.oauthEnabled {
 		return cfg, nil
 	}
@@ -182,7 +177,7 @@ func (o *serveOptions) serverConfig(log *slog.Logger) (server.Config, error) {
 	if err != nil {
 		return server.Config{}, err
 	}
-	cfg.OAuth = &server.OAuthConfig{Settings: settings, ServiceToken: strings.TrimSpace(o.serviceToken)}
+	cfg.OAuth = &server.OAuthConfig{Settings: settings}
 	return cfg, nil
 }
 

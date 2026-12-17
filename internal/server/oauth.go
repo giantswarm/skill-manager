@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,20 +36,15 @@ type OAuthConfig struct {
 	// Settings is mcp-oauth's configuration, read from the OAUTH_* variables
 	// by mcp-oauth's oauthconfig.
 	Settings oauthconfig.Settings
-	// ServiceToken, when set, is a bearer the REST API admits as the
-	// platform's own service caller (identity.ContextWithService): agent-
-	// manager's migrate, which has no caller. Compared in constant time.
-	ServiceToken string
 }
 
 type oauthRuntime struct {
-	server       *oauthserver.Server
-	handler      *handler.Handler
-	grantStore   func() thirdparty.GrantStore
-	cleanup      func(context.Context) error
-	serviceToken string
-	mcpPath      string
-	log          *slog.Logger
+	server     *oauthserver.Server
+	handler    *handler.Handler
+	grantStore func() thirdparty.GrantStore
+	cleanup    func(context.Context) error
+	mcpPath    string
+	log        *slog.Logger
 }
 
 func newOAuth(cfg OAuthConfig, mcpPath string, log *slog.Logger) (*oauthRuntime, error) {
@@ -75,7 +69,7 @@ func newOAuth(cfg OAuthConfig, mcpPath string, log *slog.Logger) (*oauthRuntime,
 		"authorizationServer", !serverConfig.DisableAuthorizationServer,
 		"trustedAudiences", serverConfig.TrustedAudiences, "trustedIssuers", len(settings.TrustedIssuers))
 	return &oauthRuntime{server: runtime.Server, handler: runtime.Handler, grantStore: runtime.ThirdPartyGrantStore, cleanup: cleanup,
-		serviceToken: cfg.ServiceToken, mcpPath: mcpPath, log: log}, nil
+		mcpPath: mcpPath, log: log}, nil
 }
 
 // protectedResources adds the REST API and the MCP endpoint to the protected
@@ -138,22 +132,6 @@ func (o *oauthRuntime) sessionOwner(r *http.Request) string {
 	return fmt.Sprintf("%q %q %t", subject.Issuer, subject.Subject, id.Delegated)
 }
 
-// protectREST is protect for the REST API: the service token is the
-// platform's own caller on POST /v1/resolve, and nowhere else; any other
-// request carries the person's ID token as its bearer.
-func (o *oauthRuntime) protectREST(next http.Handler) http.Handler {
-	plain := o.protect(next)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if o.serviceToken != "" && r.Method == http.MethodPost && r.URL.Path == "/v1/resolve" &&
-			subtle.ConstantTimeCompare([]byte(bearerToken(r)), []byte(o.serviceToken)) == 1 {
-			ctx := identity.ContextWith(identity.ContextWithService(r.Context()), &identity.Identity{Subject: "service", Source: identity.SourceService})
-			next.ServeHTTP(w, r.WithContext(ctx))
-			return
-		}
-		plain.ServeHTTP(w, r)
-	})
-}
-
 // attachIdentity translates the validated mcp-oauth user into the request's
 // identity, with the person's ID token: a forwarded one is the bearer
 // itself, one this server issued has the provider's ID token stored next to
@@ -193,17 +171,6 @@ func (o *oauthRuntime) refuse(w http.ResponseWriter, r *http.Request, id *identi
 	o.log.Warn("request refused: "+reason, "source", id.Source, "path", r.URL.Path)
 	w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token", error_description="`+reason+`"`)
 	writeError(w, http.StatusUnauthorized, "unauthorized: "+reason)
-}
-
-// bearerToken is the credential of an Authorization: Bearer header, its scheme
-// matched case-insensitively (RFC 9110 §11.1) as mcp-oauth matches it; "" for
-// any other header.
-func bearerToken(r *http.Request) string {
-	scheme, token, ok := strings.Cut(strings.TrimSpace(r.Header.Get("Authorization")), " ")
-	if !ok || !strings.EqualFold(scheme, "Bearer") {
-		return ""
-	}
-	return strings.TrimSpace(token)
 }
 
 func (o *oauthRuntime) shutdown(ctx context.Context) {
