@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/giantswarm/mcp-toolkit/health"
 	"github.com/giantswarm/mcp-toolkit/httpx"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -58,17 +59,8 @@ func New(cfg Config, rest *api.REST, mcpSrv *mcpserver.MCPServer, log *slog.Logg
 		cfg.MCPPath = "/mcp"
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok"))
-	})
-	// Readiness does not track GitHub: the API must stay reachable so
-	// clients read a failure from the response (a 502, a source's error)
-	// instead of an unready Service.
-	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok"))
-	})
+	probes := health.New()
+	probes.Mount(mux)
 
 	s := &Server{log: log}
 	if cfg.OAuth != nil {
@@ -117,6 +109,8 @@ func New(cfg Config, rest *api.REST, mcpSrv *mcpserver.MCPServer, log *slog.Logg
 		// No WriteTimeout: MCP streams outlive any fixed value.
 		IdleTimeout: 120 * time.Second,
 	}
+	// Keep the API reachable to report upstream errors.
+	probes.SetReady(true)
 	return s, nil
 }
 
