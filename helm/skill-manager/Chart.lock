@@ -1,6 +1,6 @@
 dependencies:
 - name: helm-mcp-lib
   repository: oci://gsoci.azurecr.io/charts/giantswarm
-  version: 0.11.0
-digest: sha256:d3546984434d5c1f9119e8c01263ab10ac48ad65268f9ac829f2ff37f1d05f94
-generated: "2026-12-16T23:10:50.543133819Z"
+  version: 0.12.2
+digest: sha256:d892bf1db8fb09e6bea20295efeab2d5c06239b8b374909c5af53d51633a3adc
+generated: "2026-12-17T06:47:15.462738797Z"
