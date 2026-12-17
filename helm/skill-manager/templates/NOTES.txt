@@ -31,7 +31,7 @@ DEPRECATED: github.tokenSecret reads skills with a static token; use github.app 
 The NetworkPolicy admits the peers of networkPolicy.ingress only: muster's, agent-manager's and the portal's must be among them.
 {{- end }}
 {{- $replicas := int (include "helm-mcp-lib.workload.values" . | fromJson).replicaCount }}
-{{- if gt $replicas 1 }}
+{{- if and $oauth.enabled $oauth.authorizationServer.enabled (eq $oauth.authorizationServer.storage.type "memory") (gt $replicas 1) }}
 
 With {{ $replicas }} replicas, tokens this server issues itself, muster's sign-in included, live in one replica's memory; forwarded Dex tokens work on every replica.
 {{- end }}

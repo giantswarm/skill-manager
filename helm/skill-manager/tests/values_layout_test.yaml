@@ -10,7 +10,14 @@ release:
   name: skill-manager
   namespace: agent-platform
 tests:
-  - it: renders the platform's Dex as the trusted OpenID Provider from global.identity
+  - it: rejects a separate MCP port for the single HTTP listener
+    set:
+      service.mcpPort: 8081
+    asserts:
+      - failedTemplate:
+          errorMessage: "skill-manager serves HTTP and MCP on one listener: use service.port"
+
+  - it: uses the platform's Dex for sign-in without trusting its bearer tokens by default
     set:
       oauth.enabled: true
       global:
@@ -25,14 +32,13 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].env
           content: {name: OAUTH_ISSUER, value: https://skill-manager.example.com}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content: {name: OAUTH_TRUSTED_ISSUERS}
       - contains:
           path: spec.template.spec.containers[0].env
-          content:
-            name: OAUTH_TRUSTED_ISSUERS
-            value: '[{"acceptedTypHeaders":["","JWT"],"allowPrivateIPJWKSHosts":["dex.example.com"],"audiences":["platform-client","dex-k8s-authenticator"],"issuer":"https://dex.example.com","jwksURI":"https://dex.example.com/keys","openIDProvider":true}]'
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content: {name: OAUTH_REQUIRE_RESOURCE_ACCESS_TOKENS, value: "false"}
+          content: {name: OAUTH_REQUIRE_RESOURCE_ACCESS_TOKENS, value: "true"}
       - contains:
           path: spec.template.spec.containers[0].env
           content: {name: OAUTH_PROVIDER, value: dex}
@@ -119,6 +125,7 @@ tests:
           enabled: false
           issuer: https://skills.example.com
         resourceServer:
+          requireResourceAccessTokens: false
           authorizationServers: [https://dex.example.com]
           trustedIssuers:
             - issuer: https://dex.example.com
@@ -134,6 +141,9 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].env
           content: {name: OAUTH_AUTHORIZATION_SERVERS, value: https://dex.example.com}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OAUTH_REQUIRE_RESOURCE_ACCESS_TOKENS, value: "false"}
       - contains:
           path: spec.template.spec.containers[0].env
           content:
@@ -160,6 +170,11 @@ tests:
     set:
       oauth:
         enabled: true
+        resourceServer:
+          trustedIssuers:
+            - issuer: https://dex.example.com
+              jwksURI: https://dex.example.com/keys
+              audiences: [skill-manager]
         authorizationServer:
           enabled: false
           issuer: https://skills.example.com
