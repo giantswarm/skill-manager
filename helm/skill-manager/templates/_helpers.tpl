@@ -39,7 +39,7 @@ else the one the chart renders from clientSecret.
 skill-manager as the OAuth client of its GitHub App: "true" when
 github.oauthClient.clientID is set,
 after checking what it needs. The grants are sealed with the OAuth encryption
-key, which oauth.enabled always provides, and kept in memory, so one replica.
+key. MCP sessions and pending grant waits require one replica.
 */}}
 {{- define "skill-manager.githubOAuthClient" -}}
 {{- $client := .Values.github.oauthClient -}}
@@ -55,7 +55,7 @@ key, which oauth.enabled always provides, and kept in memory, so one replica.
 {{- fail "github.oauthClient.existingSecret is required with github.oauthClient.clientID" -}}
 {{- end -}}
 {{- if ne (int (include "helm-mcp-lib.workload.values" . | fromJson).replicaCount) 1 -}}
-{{- fail "github.oauthClient keeps grants in memory: set replicaCount to 1" -}}
+{{- fail "github.oauthClient needs one replica for MCP sessions and pending grants: set replicaCount to 1" -}}
 {{- end -}}
 true
 {{- end -}}
@@ -69,6 +69,9 @@ githubOAuthClient.
 {{- define "skill-manager.args" -}}
 {{- $root := .root -}}
 {{- $values := $root.Values -}}
+{{- if .service.mcpPort -}}
+{{- fail "skill-manager serves HTTP and MCP on one listener: use service.port" -}}
+{{- end -}}
 - serve
 - --listen=:{{ int .service.port }}
 - --mcp-path={{ .mcp.path }}

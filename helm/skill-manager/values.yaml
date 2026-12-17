@@ -106,14 +106,12 @@ logging:
 # the caller; off, nothing is authenticated and private repositories are
 # refused, only for a server nothing but a trusted proxy can reach. Off by
 # default because it needs the installation's Dex: the `agent-platform`
-# meta chart turns it on. agent-manager and the portal forward the person's
-# Dex ID token, so the OpenID Provider's ID tokens are accepted
-# (`requireResourceAccessTokens: false`). Dynamic client registration stays
-# on for MCP clients that still register this way.
+# meta chart turns it on. Deployments that accept a forwarded Dex ID token
+# set `resourceServer.requireResourceAccessTokens: false` and name the issuer
+# and accepted audiences in `resourceServer.trustedIssuers`. Dynamic client
+# registration stays on for MCP clients that still register this way.
 oauth:  # @schema hidden: true
   enabled: false
-  resourceServer:
-    requireResourceAccessTokens: false
   authorizationServer:
     dynamicClientRegistration:
       enabled: true

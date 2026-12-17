@@ -18,6 +18,10 @@ tests:
   - it: names this server and the trusted OpenID Provider with its audiences
     set:
       oauth.enabled: true
+      oauth.resourceServer.trustedIssuers:
+        - issuer: https://dex.example.com
+          jwksURI: https://dex.example.com/keys
+          audiences: [skill-manager]
       global:
         domain: example.com
         identity:
@@ -40,6 +44,13 @@ tests:
   - it: warns that issued tokens live in one replica
     set:
       replicaCount: 2
+      oauth.enabled: true
+      global:
+        domain: example.com
+        identity:
+          issuerUrl: https://dex.example.com
+          clientId: skill-manager
+          existingSecret: platform-oauth
     asserts:
       - matchRegexRaw:
           pattern: "With 2 replicas, tokens this server issues itself"
