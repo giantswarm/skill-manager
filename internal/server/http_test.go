@@ -66,6 +66,18 @@ func TestServerMountsHealthRESTAndMCP(t *testing.T) {
 }
 
 // A client holding the MCP listening stream does not hold up a shutdown.
+func TestRunReportsListenFailure(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+
+	svc := catalog.New(catalogtest.Lister{}, &catalogtest.Pinner{})
+	srv, err := New(Config{Addr: listener.Addr().String()}, api.NewREST(svc, quiet()), nil, quiet())
+	require.NoError(t, err)
+
+	require.ErrorContains(t, srv.Run(t.Context()), "http server: listen")
+}
+
 func TestShutdownClosesOpenMCPStreams(t *testing.T) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
