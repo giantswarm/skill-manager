@@ -180,42 +180,38 @@ func (s *Server) Handler() http.Handler { return s.http.Handler }
 
 // Run serves until ctx is done, then shuts down gracefully.
 func (s *Server) Run(ctx context.Context) error {
-	errCh := make(chan error, 1)
-	go func() {
-		s.log.Info("listening", "addr", s.http.Addr)
-		if err := s.http.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errCh <- err
-		}
-		close(errCh)
-	}()
-	select {
-	case err := <-errCh:
-		if err != nil {
-			return fmt.Errorf("http server: %w", err)
-		}
-		return nil
-	case <-ctx.Done():
-	}
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	// The MCP streams first: an open listening stream never goes idle, and
-	// Shutdown would wait for it to the deadline.
-	if s.mcp != nil {
-		if err := s.mcp.Shutdown(shutdownCtx); err != nil {
-			s.log.Warn("closing MCP sessions", "error", err)
-		}
-	}
-	// Then the listener: requests in flight finish with the OAuth store
-	// they validate against still open.
-	err := s.http.Shutdown(shutdownCtx)
 	if s.oauth != nil {
-		oauthCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		s.oauth.shutdown(oauthCtx)
+		defer func() {
+			oauthCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			s.oauth.shutdown(oauthCtx)
+		}()
+	}
+	const shutdownTimeout = 15 * time.Second
+	var cancelDrain context.CancelFunc
+	s.log.Info("listening", "addr", s.http.Addr)
+	err := httpx.RunWithShutdownContext(ctx, s.http, shutdownTimeout, func() context.Context {
+		var drainCtx context.Context
+		drainCtx, cancelDrain = s.beginDrain(ctx, shutdownTimeout)
+		return drainCtx
+	})
+	if cancelDrain != nil {
+		cancelDrain()
 	}
 	if err != nil {
-		return fmt.Errorf("shutdown: %w", err)
+		return fmt.Errorf("http server: %w", err)
 	}
 	s.log.Info("server stopped")
 	return nil
+}
+
+func (s *Server) beginDrain(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	drainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	// An open MCP stream prevents the HTTP listener from draining.
+	if s.mcp != nil {
+		if err := s.mcp.Shutdown(drainCtx); err != nil {
+			s.log.Warn("closing MCP sessions", "error", err)
+		}
+	}
+	return drainCtx, cancel
 }
