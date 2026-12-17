@@ -7,7 +7,7 @@ A section is headed with the version that ships it (`## v0.6.0 — <title>`).
 A pull request that adds notes heads them `## Next — <title>`; the release
 renames each `Next` to its version.
 
-## Next — authenticated callers for REST skill resolution
+## v0.7.0 — authenticated callers for REST skill resolution
 
 Remove `--service-token` and `SKILL_MANAGER_SERVICE_TOKEN` from standalone
 skill-manager deployments. With OAuth enabled, `POST /v1/resolve` requires
