@@ -32,7 +32,11 @@ client secret; and the skills App's IDs or the static GitHub token as env.
 {{- end }}
 {{- end }}
 {{- if $githubOAuthClient }}
+{{- $reference := .Values.githubOAuth.clientSecretRef -}}
+{{- if not .Values.githubOAuth.provider -}}
+{{- $reference = dict "name" .Values.github.oauthClient.existingSecret "key" "client-secret" -}}
+{{- end -}}
 {{- $volumeMounts = append $volumeMounts (dict "name" "github-oauth-client" "mountPath" "/etc/skill-manager/github-oauth-client" "readOnly" true) }}
-{{- $volumes = append $volumes (dict "name" "github-oauth-client" "secret" (dict "secretName" .Values.github.oauthClient.existingSecret "defaultMode" 0440 "items" (list (dict "key" "client-secret" "path" "client-secret")))) }}
+{{- $volumes = append $volumes (dict "name" "github-oauth-client" "secret" (dict "secretName" $reference.name "defaultMode" 0440 "items" (list (dict "key" (required "githubOAuth.clientSecretRef.key is required" $reference.key) "path" "client-secret")))) }}
 {{- end }}
 {{ include "helm-mcp-lib.deployment" (dict "ctx" . "args" $args "env" $env "volumeMounts" $volumeMounts "volumes" $volumes) }}

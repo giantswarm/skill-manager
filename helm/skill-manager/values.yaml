@@ -10,6 +10,14 @@
 # needs paths that do not contain each other.
 sources: []  # @schema item: [string, object]; itemRequired: [url]; itemProperties: {url: {type: string, pattern: "^https://github\\.com/[^/]+/[^/]+$"}, ref: {type: string}, path: {type: string}, readOnly: {type: boolean}}
 
+# GitHub App user authorization.
+githubOAuth:
+  provider: ""
+  clientID: ""
+  clientSecretRef:
+    name: ""
+    key: clientSecret
+
 github:
   # -- Private skill repositories, checked as the person: GitHub decides
   # whether they can read one. The MCP tools and the REST API take the

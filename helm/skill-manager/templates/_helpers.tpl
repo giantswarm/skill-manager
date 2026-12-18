@@ -7,7 +7,7 @@ or without a client secret.
 */}}
 {{- define "skill-manager.githubTokenExchange" -}}
 {{- $exchange := .Values.github.tokenExchange -}}
-{{- if and .Values.github.enabled (not $exchange.tokenEndpoint) (not .Values.github.oauthClient.clientID) -}}
+{{- if and .Values.github.enabled (not $exchange.tokenEndpoint) (not .Values.github.oauthClient.clientID) (not .Values.githubOAuth.provider) -}}
 {{- fail "github.enabled needs github.oauthClient or github.tokenExchange: private repositories are checked with the person's grant of the GitHub App; set github.oauthClient.clientID and existingSecret, or github.tokenExchange.tokenEndpoint, audience and existingSecret" -}}
 {{- end -}}
 {{- if $exchange.tokenEndpoint -}}
@@ -36,15 +36,25 @@ else the one the chart renders from clientSecret.
 {{- end -}}
 
 {{/*
-skill-manager as the OAuth client of its GitHub App: "true" when
+skill-manager as the OAuth client of its GitHub App: its client ID when
 github.oauthClient.clientID is set,
 after checking what it needs. The grants are sealed with the OAuth encryption
 key. MCP sessions and pending grant waits require one replica.
 */}}
 {{- define "skill-manager.githubOAuthClient" -}}
 {{- $client := .Values.github.oauthClient -}}
+{{- $shared := .Values.githubOAuth -}}
+{{- if $shared.provider -}}
+{{- if or $client.clientID $client.existingSecret -}}
+{{- fail "configure only one of githubOAuth and github.oauthClient" -}}
+{{- end -}}
+{{- if ne $shared.provider "github" -}}
+{{- fail "githubOAuth.provider must be github" -}}
+{{- end -}}
+{{- $client = dict "clientID" (required "githubOAuth.clientID is required" $shared.clientID) "existingSecret" (required "githubOAuth.clientSecretRef.name is required" $shared.clientSecretRef.name) -}}
+{{- end -}}
 {{- if $client.clientID -}}
-{{- if not .Values.github.enabled -}}
+{{- if not (or .Values.github.enabled $shared.provider) -}}
 {{- fail "github.oauthClient.clientID is set while github.enabled is false: set github.enabled to check private repositories as the person" -}}
 {{- end -}}
 {{- $oauth := include "helm-mcp-lib.oauth.values" . | fromJson -}}
@@ -57,7 +67,7 @@ key. MCP sessions and pending grant waits require one replica.
 {{- if ne (int (include "helm-mcp-lib.workload.values" . | fromJson).replicaCount) 1 -}}
 {{- fail "github.oauthClient needs one replica for MCP sessions and pending grants: set replicaCount to 1" -}}
 {{- end -}}
-true
+{{- $client.clientID -}}
 {{- end -}}
 {{- end -}}
 
@@ -109,7 +119,7 @@ githubOAuthClient.
 {{- end }}
 {{- end }}
 {{- if .githubOAuthClient }}
-- --github-oauth-client-id={{ $values.github.oauthClient.clientID }}
+- --github-oauth-client-id={{ .githubOAuthClient }}
 - --github-oauth-client-secret-file=/etc/skill-manager/github-oauth-client/client-secret
 {{- /* The retried call's wait ends before muster's call timeout does. */}}
 - --github-grant-wait={{ max 0 (sub (int ($values.muster.mcpServer.timeout | default 30)) 10) }}s
