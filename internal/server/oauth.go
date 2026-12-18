@@ -39,12 +39,12 @@ type OAuthConfig struct {
 }
 
 type oauthRuntime struct {
-	server     *oauthserver.Server
-	handler    *handler.Handler
-	grantStore func() thirdparty.GrantStore
-	cleanup    func(context.Context) error
-	mcpPath    string
-	log        *slog.Logger
+	server                   *oauthserver.Server
+	handler                  *handler.Handler
+	registerThirdPartyGrants func(*http.ServeMux, oauthconfig.ThirdPartyGrantsSettings) (*thirdparty.Grants, error)
+	cleanup                  func(context.Context) error
+	mcpPath                  string
+	log                      *slog.Logger
 }
 
 func newOAuth(cfg OAuthConfig, mcpPath string, log *slog.Logger) (*oauthRuntime, error) {
@@ -68,8 +68,8 @@ func newOAuth(cfg OAuthConfig, mcpPath string, log *slog.Logger) (*oauthRuntime,
 	log.Info("OAuth resource server enabled", "issuer", serverConfig.Issuer,
 		"authorizationServer", !serverConfig.DisableAuthorizationServer,
 		"trustedAudiences", serverConfig.TrustedAudiences, "trustedIssuers", len(settings.TrustedIssuers))
-	return &oauthRuntime{server: runtime.Server, handler: runtime.Handler, grantStore: runtime.ThirdPartyGrantStore, cleanup: cleanup,
-		mcpPath: mcpPath, log: log}, nil
+	return &oauthRuntime{server: runtime.Server, handler: runtime.Handler, registerThirdPartyGrants: runtime.RegisterThirdPartyGrants,
+		cleanup: cleanup, mcpPath: mcpPath, log: log}, nil
 }
 
 // protectedResources adds the REST API and the MCP endpoint to the protected
