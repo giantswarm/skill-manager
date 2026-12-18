@@ -79,7 +79,11 @@ githubOAuthClient.
 - {{ printf "--sources=%s" (toJson .) | quote }}
 {{- end }}
 - --cache-ttl={{ $values.cacheTTL }}
-- --github-api-url={{ $values.github.apiUrl }}
+{{- $apiURL := $values.github.apiURL }}
+{{- if and $values.github.apiUrl (eq $apiURL "https://api.github.com") }}
+{{- $apiURL = $values.github.apiUrl }}
+{{- end }}
+- --github-api-url={{ $apiURL }}
 - --oci-registries={{ join "," $values.oci.registries }}
 {{- if $values.github.app.secretName }}
 {{- if $values.github.tokenSecret.name }}

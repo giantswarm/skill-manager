@@ -5592,9 +5592,13 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
-                "apiUrl": {
+                "apiURL": {
                     "type": "string",
                     "description": "GitHub API base URL: discovery, pinning, the person's access to a private repository."
+                },
+                "apiUrl": {
+                    "type": "string",
+                    "description": "Deprecated: use `apiURL`. Honoured only while `apiURL` is left at its default; `apiURL` wins once it is changed."
                 },
                 "app": {
                     "type": "object",

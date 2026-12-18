@@ -29,6 +29,11 @@ kubernetesProvider:
         version: v1
         resource: secrets
       namespaced: true
+    "v1/ServiceAccount":
+      gvr:
+        version: v1
+        resource: serviceaccounts
+      namespaced: true
 tests:
   - it: generates a 32-byte key in a Secret kept on uninstall
     kubernetesProvider:
@@ -37,6 +42,11 @@ tests:
           kind: Namespace
           metadata:
             name: kube-system
+        - apiVersion: v1
+          kind: ServiceAccount
+          metadata:
+            name: default
+            namespace: agent-platform
     template: templates/oauth-encryption-key.yaml
     asserts:
       - hasDocuments:
@@ -61,6 +71,11 @@ tests:
           kind: Namespace
           metadata:
             name: kube-system
+        - apiVersion: v1
+          kind: ServiceAccount
+          metadata:
+            name: default
+            namespace: agent-platform
         - apiVersion: v1
           kind: Secret
           metadata:
@@ -95,6 +110,11 @@ tests:
           kind: Namespace
           metadata:
             name: kube-system
+        - apiVersion: v1
+          kind: ServiceAccount
+          metadata:
+            name: default
+            namespace: agent-platform
     asserts:
       - template: templates/oauth-encryption-key.yaml
         hasDocuments:
@@ -122,6 +142,11 @@ tests:
           kind: Namespace
           metadata:
             name: kube-system
+        - apiVersion: v1
+          kind: ServiceAccount
+          metadata:
+            name: default
+            namespace: agent-platform
     asserts:
       - template: templates/oauth-encryption-key.yaml
         hasDocuments:
@@ -145,6 +170,11 @@ tests:
           kind: Namespace
           metadata:
             name: kube-system
+        - apiVersion: v1
+          kind: ServiceAccount
+          metadata:
+            name: default
+            namespace: agent-platform
     template: templates/oauth-encryption-key.yaml
     asserts:
       - hasDocuments:
