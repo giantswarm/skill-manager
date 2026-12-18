@@ -122,11 +122,30 @@ tests:
   - it: passes the GitHub API URL
     set:
       github:
+        apiURL: https://ghe.example.com/api/v3
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --github-api-url=https://ghe.example.com/api/v3
+
+  - it: accepts the deprecated github.apiUrl
+    set:
+      github:
         apiUrl: https://ghe.example.com/api/v3
     asserts:
       - contains:
           path: spec.template.spec.containers[0].args
           content: --github-api-url=https://ghe.example.com/api/v3
+
+  - it: prefers github.apiURL over the deprecated github.apiUrl
+    set:
+      github:
+        apiURL: https://ghe.new.example.com/api/v3
+        apiUrl: https://ghe.old.example.com/api/v3
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --github-api-url=https://ghe.new.example.com/api/v3
 
   - it: passes the OCI registry allowlist
     asserts:

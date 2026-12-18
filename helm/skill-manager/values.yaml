@@ -20,7 +20,10 @@ github:
   enabled: false
   # -- GitHub API base URL: discovery, pinning, the person's access to a
   # private repository.
-  apiUrl: https://api.github.com
+  apiURL: https://api.github.com
+  # -- Deprecated: use `apiURL`. Honoured only while `apiURL` is left at its
+  # default; `apiURL` wins once it is changed.
+  apiUrl: ""
   tokenExchange:
     # -- RFC 8693 token endpoint (muster's broker) that releases the
     # person's user token of skill-manager's GitHub App when a private
