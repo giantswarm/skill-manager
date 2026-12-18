@@ -7,6 +7,21 @@ A section is headed with the version that ships it (`## v0.6.0 — <title>`).
 A pull request that adds notes heads them `## Next — <title>`; the release
 renames each `Next` to its version.
 
+## Next — OAuth storage under `oauth.storage`
+
+The chart renders through helm-mcp-lib 0.14.0, which moves the OAuth state
+store, GitHub grants included, out of the authorization server's settings.
+The old key is still read for this release and named in the install notes;
+setting both fails.
+
+| Old | New |
+|---|---|
+| `oauth.authorizationServer.storage.type` | `oauth.storage.type` |
+| `oauth.authorizationServer.storage.valkey.*` | `oauth.storage.valkey.*` |
+
+With `github.oauthClient`, set `oauth.storage.type: valkey`: in memory the
+people's GitHub grants are lost on every restart, and the install notes warn.
+
 ## v0.7.0 — authenticated callers for REST skill resolution
 
 Remove `--service-token` and `SKILL_MANAGER_SERVICE_TOKEN` from standalone

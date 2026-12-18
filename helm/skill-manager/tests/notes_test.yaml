@@ -54,3 +54,83 @@ tests:
     asserts:
       - matchRegexRaw:
           pattern: "With 2 replicas, tokens this server issues itself"
+
+  - it: warns that issued tokens live in one replica with oauth.storage
+    set:
+      replicaCount: 2
+      oauth:
+        enabled: true
+        storage:
+          type: memory
+      global:
+        domain: example.com
+        identity:
+          issuerUrl: https://dex.example.com
+          clientId: skill-manager
+          existingSecret: platform-oauth
+    asserts:
+      - matchRegexRaw:
+          pattern: "With 2 replicas, tokens this server issues itself"
+
+  - it: names the deprecated storage key and still reads it
+    set:
+      replicaCount: 2
+      oauth:
+        enabled: true
+        authorizationServer:
+          storage:
+            type: valkey
+            valkey:
+              address: valkey.agent-platform.svc:6379
+      global:
+        domain: example.com
+        identity:
+          issuerUrl: https://dex.example.com
+          clientId: skill-manager
+          existingSecret: platform-oauth
+    asserts:
+      - matchRegexRaw:
+          pattern: "DEPRECATED: oauth.authorizationServer.storage"
+      - notMatchRegexRaw:
+          pattern: "tokens this server issues itself"
+
+  - it: warns that the GitHub grants live in memory
+    set:
+      oauth.enabled: true
+      global:
+        domain: example.com
+        identity:
+          issuerUrl: https://dex.example.com
+          clientId: platform-client
+          existingSecret: platform-oauth
+      github:
+        enabled: true
+        oauthClient:
+          clientID: Iv1.skills
+          existingSecret: skill-manager-github-app-client
+    asserts:
+      - matchRegexRaw:
+          pattern: "WARNING: the people's GitHub grants live in the pod's memory"
+
+  - it: keeps the GitHub grants in Valkey without a warning
+    set:
+      oauth:
+        enabled: true
+        storage:
+          type: valkey
+          valkey:
+            address: valkey.agent-platform.svc:6379
+      global:
+        domain: example.com
+        identity:
+          issuerUrl: https://dex.example.com
+          clientId: platform-client
+          existingSecret: platform-oauth
+      github:
+        enabled: true
+        oauthClient:
+          clientID: Iv1.skills
+          existingSecret: skill-manager-github-app-client
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "GitHub grants live in the pod's memory"

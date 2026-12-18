@@ -89,7 +89,7 @@ github:
     # With `tokenExchange` too, muster's grant is used when skill-manager
     # holds none. The grants are sealed with the OAuth encryption key
     # (`oauth.encryptionKey`) and kept in the OAuth storage
-    # (`oauth.authorizationServer.storage`): in memory a restart asks again,
+    # (`oauth.storage`): in memory a restart asks again,
     # in Valkey they survive it. `replicaCount` must be 1: a 2025-11-25 MCP
     # session is kept in the pod, bound to its caller, so the URL mode
     # elicitation its initialize
