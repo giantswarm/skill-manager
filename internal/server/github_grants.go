@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -17,9 +16,7 @@ import (
 	"github.com/giantswarm/mcp-oauth/oauthconfig"
 	"github.com/giantswarm/mcp-oauth/providers"
 	"github.com/giantswarm/mcp-oauth/providers/github"
-	"github.com/giantswarm/mcp-oauth/security"
 	"github.com/giantswarm/mcp-oauth/thirdparty"
-	"github.com/giantswarm/mcp-oauth/thirdparty/connect"
 	"golang.org/x/oauth2"
 
 	"github.com/giantswarm/skill-manager/internal/catalog"
@@ -80,18 +77,15 @@ type GitHubGrants struct {
 }
 
 // grantRuntime is what the grants need of the OAuth runtime: who the caller
-// is, their stored grant, which DeleteInvalid drops once GitHub answers its
-// token with invalid_token, and a connect URL for them.
+// is, their stored grant, and the answer to GitHub refusing one of their
+// tokens.
 type grantRuntime struct {
 	server interface {
 		SubjectIdentifier(*providers.UserInfo) (providers.SubjectIdentifier, error)
 	}
 	grants interface {
 		Token(context.Context, thirdparty.GrantKey) (*oauth2.Token, error)
-		DeleteInvalid(ctx context.Context, key thirdparty.GrantKey, accessToken string) (bool, error)
-	}
-	flow interface {
-		URL(thirdparty.GrantKey) (string, error)
+		TokenRejected(ctx context.Context, key thirdparty.GrantKey, accessToken string) error
 	}
 }
 
@@ -115,68 +109,30 @@ func (g *GitHubGrants) Grant() catalog.GitHubGrant {
 	return catalog.GitHubGrant{App: g.config.App, Token: g.token}
 }
 
-// bind builds the grants and the connect flow on o's authorization server,
-// and serves the connect URL and the redirection endpoint on mux. Grants are
-// kept in the storage of o's tokens, so they survive a restart with Valkey
-// storage.
-func (g *GitHubGrants) bind(o *oauthRuntime, issuer string, mux *http.ServeMux) error {
+// bind registers the GitHub App as a third-party client of o, which serves
+// its connect URL and redirection endpoint on mux. Grants are kept in the
+// storage of o's tokens, so they survive a restart with Valkey storage.
+func (g *GitHubGrants) bind(o *oauthRuntime, mux *http.ServeMux) error {
 	secret, err := os.ReadFile(g.config.ClientSecretFile)
-	if err != nil || strings.TrimSpace(string(secret)) == "" {
+	clientSecret := strings.TrimSpace(string(secret))
+	if err != nil || clientSecret == "" {
 		return errors.New("skill-manager's GitHub grants: the GitHub App's client secret file is unreadable or empty")
 	}
-	base, err := url.Parse(issuer)
-	if err != nil || base.Scheme != "https" || base.Host == "" {
-		return errors.New("skill-manager's GitHub grants need an https OAuth issuer: the connect URL is served on it")
-	}
-	grantRing, err := oauthconfig.NewThirdPartyGrantKeyRingFromEnv()
-	if err != nil {
-		return fmt.Errorf("GitHub grant key: %w", err)
-	}
-	connectRing, err := oauthconfig.NewThirdPartyConnectKeyRingFromEnv()
-	if err != nil {
-		return fmt.Errorf("GitHub connect key: %w", err)
-	}
-	auditor := security.NewAuditor(g.log, true)
-	flow, err := connect.New(connect.Config{
-		Issuer:       base,
+	grants, err := o.registerThirdPartyGrants(mux, oauthconfig.ThirdPartyGrantsSettings{
 		ResourceName: resourceName,
-		Identity:     o.server,
-		KeyRing:      connectRing,
-		Auditor:      auditor,
+		Clients: []oauthconfig.ThirdPartyClient{{
+			Name:        githubRegistration,
+			DisplayName: "GitHub",
+			NewProvider: func(redirectURL string) (providers.Provider, error) {
+				return github.NewProvider(&github.Config{ClientID: g.config.ClientID, ClientSecret: clientSecret, RedirectURL: redirectURL})
+			},
+		}},
 		OnGrantSaved: g.saved.notify,
-		Logger:       g.log,
 	})
 	if err != nil {
-		return err
+		return fmt.Errorf("skill-manager's GitHub grants: %w", err)
 	}
-	redirectURL, err := flow.RedirectURL(githubRegistration)
-	if err != nil {
-		return err
-	}
-	provider, err := github.NewProvider(&github.Config{
-		ClientID:     g.config.ClientID,
-		ClientSecret: strings.TrimSpace(string(secret)),
-		RedirectURL:  redirectURL,
-	})
-	if err != nil {
-		return fmt.Errorf("GitHub provider: %w", err)
-	}
-	grants, err := thirdparty.NewGrants(thirdparty.GrantsConfig{
-		Store:   o.grantStore(),
-		KeyRing: grantRing,
-		ClientRegistrations: []thirdparty.ClientRegistration{
-			{Name: githubRegistration, Provider: provider, DisplayName: "GitHub"},
-		},
-		Auditor:    auditor,
-		ConnectURL: flow.URL,
-	})
-	if err != nil {
-		return err
-	}
-	if err := flow.Handle(mux, grants); err != nil {
-		return err
-	}
-	g.runtime.Store(&grantRuntime{server: o.server, grants: grants, flow: flow})
+	g.runtime.Store(&grantRuntime{server: o.server, grants: grants})
 	return nil
 }
 
@@ -225,7 +181,7 @@ func (g *GitHubGrants) token(ctx context.Context) (catalog.UserToken, error) {
 		token, err := g.config.Fallback.Token(ctx)
 		switch _, missing := errors.AsType[*catalog.ErrGrantRequired](err); {
 		case err == nil:
-			token.Refused = g.reask(runtime, key)
+			token.Refused = g.rejected(runtime, key, token.Value)
 			return token, nil
 		case !missing:
 			g.log.WarnContext(ctx, "reading muster's GitHub grant failed; asking for skill-manager's own", slog.Any("error", err))
@@ -246,7 +202,7 @@ func (g *GitHubGrants) token(ctx context.Context) (catalog.UserToken, error) {
 func (g *GitHubGrants) own(ctx context.Context, runtime *grantRuntime, key thirdparty.GrantKey) (catalog.UserToken, string, error) {
 	token, err := runtime.grants.Token(ctx, key)
 	if err == nil {
-		return catalog.UserToken{Value: token.AccessToken, Refused: g.discard(runtime, key, token.AccessToken)}, "", nil
+		return catalog.UserToken{Value: token.AccessToken, Refused: g.rejected(runtime, key, token.AccessToken)}, "", nil
 	}
 	if required, missing := errors.AsType[*thirdparty.AuthorizationRequiredError](err); missing {
 		return catalog.UserToken{}, required.ConnectURL, nil
@@ -255,30 +211,19 @@ func (g *GitHubGrants) own(ctx context.Context, runtime *grantRuntime, key third
 	return catalog.UserToken{}, "", errors.New("GitHub authorization is unavailable")
 }
 
-// discard is the answer to GitHub refusing the stored grant's access token
-// (401, RFC 6750 section 3.1 invalid_token): the grant is dropped while it
-// still holds that token, so a call retried after the person accepted the new
-// connect URL waits for the new grant instead of reading the refused one
-// again, and a grant saved since is kept.
-func (g *GitHubGrants) discard(runtime *grantRuntime, key thirdparty.GrantKey, accessToken string) func(context.Context) error {
-	reask := g.reask(runtime, key)
+// rejected is the answer to GitHub refusing accessToken (401, RFC 6750
+// section 3.1 invalid_token), the stored grant's or muster's: the stored grant
+// is dropped while it still holds that token, so a call retried after the
+// person accepted the new connect URL waits for the new grant instead of
+// reading the refused one again, and a grant saved since is kept.
+func (g *GitHubGrants) rejected(runtime *grantRuntime, key thirdparty.GrantKey, accessToken string) func(context.Context) error {
 	return func(ctx context.Context) error {
-		if _, err := runtime.grants.DeleteInvalid(ctx, key, accessToken); err != nil {
-			g.log.WarnContext(ctx, "dropping the GitHub grant GitHub refused failed", slog.Any("error", err))
+		err := runtime.grants.TokenRejected(ctx, key, accessToken)
+		if required, ok := errors.AsType[*thirdparty.AuthorizationRequiredError](err); ok {
+			return g.ask(required.ConnectURL)
 		}
-		return reask(ctx)
-	}
-}
-
-// reask is the answer to GitHub refusing a token: a new connect URL for key.
-func (g *GitHubGrants) reask(runtime *grantRuntime, key thirdparty.GrantKey) func(context.Context) error {
-	return func(ctx context.Context) error {
-		connectURL, err := runtime.flow.URL(key)
-		if err != nil {
-			g.log.WarnContext(ctx, "building the GitHub connect URL failed", slog.Any("error", err))
-			return errors.New("GitHub authorization is unavailable")
-		}
-		return g.ask(connectURL)
+		g.log.WarnContext(ctx, "answering GitHub's refusal of a token failed", slog.Any("error", err))
+		return errors.New("GitHub authorization is unavailable")
 	}
 }
 
@@ -337,7 +282,7 @@ func (w *grantWaiters) watch(key thirdparty.GrantKey) (saved <-chan struct{}, st
 	}
 }
 
-// notify is connect.Config.OnGrantSaved: it wakes every call waiting for
+// notify is oauthconfig.ThirdPartyGrantsSettings.OnGrantSaved: it wakes every call waiting for
 // key's grant.
 func (w *grantWaiters) notify(_ context.Context, key thirdparty.GrantKey) {
 	w.mu.Lock()

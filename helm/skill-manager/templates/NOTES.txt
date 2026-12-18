@@ -30,8 +30,19 @@ DEPRECATED: github.tokenSecret reads skills with a static token; use github.app 
 
 The NetworkPolicy admits the peers of networkPolicy.ingress only: muster's, agent-manager's and the portal's must be among them.
 {{- end }}
+{{- if $oauth.enabled }}
+{{- $storage := include "helm-mcp-lib.oauth.storage" . | fromJson }}
+{{- if dig "authorizationServer" "storage" nil .Values.oauth }}
+
+DEPRECATED: oauth.authorizationServer.storage; set oauth.storage instead.
+{{- end }}
 {{- $replicas := int (include "helm-mcp-lib.workload.values" . | fromJson).replicaCount }}
-{{- if and $oauth.enabled $oauth.authorizationServer.enabled (eq $oauth.authorizationServer.storage.type "memory") (gt $replicas 1) }}
+{{- if and $oauth.authorizationServer.enabled (eq $storage.type "memory") (gt $replicas 1) }}
 
 With {{ $replicas }} replicas, tokens this server issues itself, muster's sign-in included, live in one replica's memory; forwarded Dex tokens work on every replica.
+{{- end }}
+{{- if and .Values.github.oauthClient.clientID (eq $storage.type "memory") }}
+
+WARNING: the people's GitHub grants live in the pod's memory: a restart asks each person to connect GitHub again. Set oauth.storage.type to valkey.
+{{- end }}
 {{- end }}

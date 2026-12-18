@@ -66,7 +66,7 @@ func (s *grantStore) Token(ctx context.Context, key thirdparty.GrantKey) (*oauth
 	}
 	sealed, err := s.Get(ctx, key)
 	if errors.Is(err, thirdparty.ErrGrantNotFound) {
-		return nil, &thirdparty.AuthorizationRequiredError{ConnectURL: "https://skill-manager.example/connect/github?for=" + key.Owner.Subject}
+		return nil, &thirdparty.AuthorizationRequiredError{ConnectURL: connectURL(key)}
 	}
 	if err != nil {
 		return nil, err
@@ -74,10 +74,19 @@ func (s *grantStore) Token(ctx context.Context, key thirdparty.GrantKey) (*oauth
 	return &oauth2.Token{AccessToken: string(sealed)}, nil
 }
 
-// DeleteInvalid deletes key's grant while it still holds accessToken, as
-// thirdparty.Grants does.
-func (s *grantStore) DeleteInvalid(ctx context.Context, key thirdparty.GrantKey, accessToken string) (bool, error) {
-	return s.CompareAndDelete(ctx, key, []byte(accessToken))
+// TokenRejected deletes key's grant while it still holds accessToken and asks
+// with a connect URL, as thirdparty.Grants does.
+func (s *grantStore) TokenRejected(ctx context.Context, key thirdparty.GrantKey, accessToken string) error {
+	s.mu.Lock()
+	err := s.err
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if _, err = s.CompareAndDelete(ctx, key, []byte(accessToken)); err != nil {
+		return err
+	}
+	return &thirdparty.AuthorizationRequiredError{ConnectURL: connectURL(key)}
 }
 
 func (s *grantStore) has(t *testing.T, key thirdparty.GrantKey) string {
@@ -96,10 +105,8 @@ func (s *grantStore) save(key thirdparty.GrantKey, token string) {
 	}
 }
 
-type connectLinks struct{}
-
-func (connectLinks) URL(key thirdparty.GrantKey) (string, error) {
-	return "https://skill-manager.example/connect/github?for=" + key.Owner.Subject, nil
+func connectURL(key thirdparty.GrantKey) string {
+	return "https://skill-manager.example/connect/github?for=" + key.Owner.Subject
 }
 
 var aliceKey = thirdparty.GrantKey{Owner: alice, Client: githubRegistration}
@@ -108,7 +115,7 @@ func newGrants(t *testing.T, store *grantStore, fallback *catalog.GitHubGrant) *
 	t.Helper()
 	g, err := NewGitHubGrants(GitHubGrantsConfig{ClientID: "Iv1.client", ClientSecretFile: "/secret", App: "skills-app", Fallback: fallback})
 	require.NoError(t, err)
-	g.runtime.Store(&grantRuntime{server: subjects{}, grants: store, flow: connectLinks{}})
+	g.runtime.Store(&grantRuntime{server: subjects{}, grants: store})
 	return g
 }
 
@@ -198,6 +205,16 @@ func TestGrantsStoreFailureIsNoAsk(t *testing.T) {
 	require.EqualError(t, err, "GitHub authorization is unavailable")
 }
 
+func TestRefusalStoreFailureIsNoAsk(t *testing.T) {
+	store := newGrantStore(t)
+	store.save(aliceKey, "ghu-alice")
+	person := asPerson(t.Context(), alice.Subject, false)
+	token, err := newGrants(t, store, nil).Grant().Token(person)
+	require.NoError(t, err)
+	store.err = errors.New("storage unavailable")
+	require.EqualError(t, token.Refused(person), "GitHub authorization is unavailable")
+}
+
 func TestAcceptedRetryWaitsForTheSavedGrant(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := newGrantStore(t)
@@ -264,7 +281,7 @@ func TestNegativeWaitDoesNotWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		g, err := NewGitHubGrants(GitHubGrantsConfig{ClientID: "Iv1.client", ClientSecretFile: "/secret", App: "skills-app", Wait: -1})
 		require.NoError(t, err)
-		g.runtime.Store(&grantRuntime{server: subjects{}, grants: newGrantStore(t), flow: connectLinks{}})
+		g.runtime.Store(&grantRuntime{server: subjects{}, grants: newGrantStore(t)})
 		start := time.Now()
 		_, err = g.Grant().Token(catalog.ContextWithConnectAccepted(asPerson(t.Context(), alice.Subject, false)))
 		requireAsked(t, err)
