@@ -9,7 +9,7 @@ with that App's sign-in.
 {{- $server := include "helm-mcp-lib.musterMCPServer.values" . | fromJson }}
 {{- if and (include "skill-manager.githubTokenExchange" .) $server.auth.forwardToken (not $server.auth.authorizationServer) (not (dig "enabled" false $server.auth.tokenExchange)) }}
 {{- $auth := $values.muster.mcpServer.auth | default dict }}
-{{- $_ := set $auth "providerApps" (concat ($auth.providerApps | default list) (list .Values.github.tokenExchange.audience) | uniq) }}
+{{- $_ := set $auth "providerApps" (concat ($auth.providerApps | default list) (list (include "skill-manager.githubOAuth.exchange" . | fromJson).audience) | uniq) }}
 {{- $_ = set $values.muster.mcpServer "auth" $auth }}
 {{- end }}
 {{ include "helm-mcp-lib.musterMCPServer" (dict "Values" $values "Release" .Release "Chart" .Chart "Capabilities" .Capabilities "Template" .Template "Files" .Files) }}

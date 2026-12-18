@@ -26,13 +26,17 @@ client secret; and the skills App's IDs or the static GitHub token as env.
 {{- /* The whole Secret: a missing client-id key does not block the pod. */}}
 {{- $volumeMounts = append $volumeMounts (dict "name" "github-token-exchange" "mountPath" "/etc/skill-manager/github-token-exchange" "readOnly" true) }}
 {{- $volumes = append $volumes (dict "name" "github-token-exchange" "secret" (dict "secretName" (include "skill-manager.githubTokenExchangeSecretName" .) "defaultMode" 0440)) }}
-{{- with .Values.github.tokenExchange.caSecretName }}
+{{- with (include "skill-manager.githubOAuth.exchange" . | fromJson).caSecretName }}
 {{- $volumeMounts = append $volumeMounts (dict "name" "github-token-exchange-ca" "mountPath" "/etc/skill-manager/github-token-exchange-ca" "readOnly" true) }}
 {{- $volumes = append $volumes (dict "name" "github-token-exchange-ca" "secret" (dict "secretName" . "items" (list (dict "key" "ca.crt" "path" "ca.crt")))) }}
 {{- end }}
 {{- end }}
 {{- if $githubOAuthClient }}
+{{- $reference := (include "skill-manager.githubOAuth.direct" . | fromJson).clientSecretRef -}}
+{{- if not (include "skill-manager.githubOAuth.direct" . | fromJson).provider -}}
+{{- $reference = dict "name" .Values.github.oauthClient.existingSecret "key" "client-secret" -}}
+{{- end -}}
 {{- $volumeMounts = append $volumeMounts (dict "name" "github-oauth-client" "mountPath" "/etc/skill-manager/github-oauth-client" "readOnly" true) }}
-{{- $volumes = append $volumes (dict "name" "github-oauth-client" "secret" (dict "secretName" .Values.github.oauthClient.existingSecret "defaultMode" 0440 "items" (list (dict "key" "client-secret" "path" "client-secret")))) }}
+{{- $volumes = append $volumes (dict "name" "github-oauth-client" "secret" (dict "secretName" $reference.name "defaultMode" 0440 "items" (list (dict "key" (required "githubOAuth.clientSecretRef.key is required" $reference.key) "path" "client-secret")))) }}
 {{- end }}
 {{ include "helm-mcp-lib.deployment" (dict "ctx" . "args" $args "env" $env "volumeMounts" $volumeMounts "volumes" $volumes) }}

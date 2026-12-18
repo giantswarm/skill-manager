@@ -15,14 +15,27 @@ Owns the Agent Platform's skill sources, lists their skills and pins skills and 
 
 | Repository | Name | Version |
 |------------|------|---------|
-| oci://gsoci.azurecr.io/charts/giantswarm | helm-mcp-lib | 0.12.3 |
+| oci://gsoci.azurecr.io/charts/giantswarm | helm-mcp-lib | 0.13.0 |
 
 ## Values
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | sources | list | `[]` | The skill sources: each a github.com repository URL or `{url, ref, path, readOnly}`. `ref` is a branch, tag or commit (empty: the default branch): what discovery reads and what a skill of the source without its own ref pins. `path` is the directory scanned (empty: the whole repository). `readOnly` is reported, not enforced. A repository given twice needs paths that do not contain each other. |
-| github.enabled | bool | `false` | Private skill repositories, checked as the person: GitHub decides whether they can read one. The MCP tools and the REST API take the person's user token of skill-manager's GitHub App for a private repository only and ask GitHub as them: skill-manager's own grant (`oauthClient`), then muster's (`tokenExchange`). Needs one of them. Off: both are refused, and private repositories are refused. |
+| githubOAuth.provider | string | `""` |  |
+| githubOAuth.clientID | string | `""` |  |
+| githubOAuth.clientSecretRef.name | string | `""` |  |
+| githubOAuth.clientSecretRef.key | string | `"clientSecret"` |  |
+| github.oauth.client.id | string | `""` |  |
+| github.oauth.client.secretKeyRef.name | string | `""` |  |
+| github.oauth.client.secretKeyRef.key | string | `"clientSecret"` |  |
+| github.oauth.tokenExchange.tokenEndpoint | string | `""` |  |
+| github.oauth.tokenExchange.audience | string | `""` | RFC 8693 audience that releases the grant, also the App named in the `grant_required` answer and in the MCPServer's `auth.providerApps`. Required with `tokenEndpoint`. |
+| github.oauth.tokenExchange.clientID | string | `""` | Confidential client ID at the broker. Empty: read from the Secret's `client-id` key. |
+| github.oauth.tokenExchange.clientSecret | string | `""` | Client secret, rendered into the Secret `<fullname>-github-token-exchange`; prefer `existingSecret`. |
+| github.oauth.tokenExchange.existingSecret | string | `""` | Existing Secret in the release namespace with `client-secret` (and `client-id` when `clientID` is empty). |
+| github.oauth.tokenExchange.caSecretName | string | `""` | Optional existing Secret with `ca.crt` for the broker's private CA. |
+| github.enabled | bool | `false` | Enable private repository access with the legacy `oauthClient` or `tokenExchange` settings. Direct authorization via `githubOAuth` enables private repository access independently. |
 | github.apiURL | string | `"https://api.github.com"` | GitHub API base URL: discovery, pinning, the person's access to a private repository. |
 | github.apiUrl | string | `""` | Deprecated: use `apiURL`. Honoured only while `apiURL` is left at its default; `apiURL` wins once it is changed. |
 | github.tokenExchange.tokenEndpoint | string | `""` | RFC 8693 token endpoint (muster's broker) that releases the person's user token of skill-manager's GitHub App when a private repository needs it; `GET /repos/{owner}/{repo}` as the person then decides. Listings never ask for it: without the grant they leave out the private sources and name `audience` under `grantRequired`; pinning or reading a private skill answers `grant_required`. It exchanges the person's ID token, so it serves callers that forward one; muster's MCPServer names `audience` under `auth.providerApps` only while `muster.mcpServer.auth.forwardToken` is true. Needs `github.enabled` and `oauth.enabled`. Empty: off. |
