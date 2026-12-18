@@ -19,12 +19,9 @@ githubOAuth:
     key: clientSecret
 
 github:
-  # -- Private skill repositories, checked as the person: GitHub decides
-  # whether they can read one. The MCP tools and the REST API take the
-  # person's user token of skill-manager's GitHub App for a private
-  # repository only and ask GitHub as them: skill-manager's own grant
-  # (`oauthClient`), then muster's (`tokenExchange`). Needs one of them.
-  # Off: both are refused, and private repositories are refused.
+  # -- Enable private repository access with the legacy `oauthClient` or
+  # `tokenExchange` settings. Direct authorization via `githubOAuth` enables
+  # private repository access independently.
   enabled: false
   # -- GitHub API base URL: discovery, pinning, the person's access to a
   # private repository.
