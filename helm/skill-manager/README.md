@@ -15,7 +15,7 @@ Owns the Agent Platform's skill sources, lists their skills and pins skills and 
 
 | Repository | Name | Version |
 |------------|------|---------|
-| oci://gsoci.azurecr.io/charts/giantswarm | helm-mcp-lib | 0.12.3 |
+| oci://gsoci.azurecr.io/charts/giantswarm | helm-mcp-lib | 0.13.0 |
 
 ## Values
 
