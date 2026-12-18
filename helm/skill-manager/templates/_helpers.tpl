@@ -6,12 +6,12 @@ set while github.enabled is off, without oauth.enabled, without an audience,
 or without a client secret.
 */}}
 {{- define "skill-manager.githubTokenExchange" -}}
-{{- $exchange := .Values.github.tokenExchange -}}
-{{- if and .Values.github.enabled (not $exchange.tokenEndpoint) (not .Values.github.oauthClient.clientID) (not .Values.githubOAuth.provider) -}}
+{{- $exchange := (include "skill-manager.githubOAuth.exchange" . | fromJson) -}}
+{{- if and .Values.github.enabled (not $exchange.tokenEndpoint) (not .Values.github.oauthClient.clientID) (not (include "skill-manager.githubOAuth.direct" . | fromJson).provider) -}}
 {{- fail "github.enabled needs github.oauthClient or github.tokenExchange: private repositories are checked with the person's grant of the GitHub App; set github.oauthClient.clientID and existingSecret, or github.tokenExchange.tokenEndpoint, audience and existingSecret" -}}
 {{- end -}}
 {{- if $exchange.tokenEndpoint -}}
-{{- if not .Values.github.enabled -}}
+{{- if not (or .Values.github.enabled .Values.github.oauth.tokenExchange.tokenEndpoint) -}}
 {{- fail "github.tokenExchange.tokenEndpoint is set while github.enabled is false: set github.enabled to check private repositories as the person" -}}
 {{- end -}}
 {{- if not (include "helm-mcp-lib.oauth.values" . | fromJson).enabled -}}
@@ -32,7 +32,7 @@ The Secret with the token exchange client: github.tokenExchange.existingSecret,
 else the one the chart renders from clientSecret.
 */}}
 {{- define "skill-manager.githubTokenExchangeSecretName" -}}
-{{- .Values.github.tokenExchange.existingSecret | default (printf "%s-github-token-exchange" (include "helm-mcp-lib.fullname" .)) -}}
+{{- (include "skill-manager.githubOAuth.exchange" . | fromJson).existingSecret | default (printf "%s-github-token-exchange" (include "helm-mcp-lib.fullname" .)) -}}
 {{- end -}}
 
 {{/*
@@ -43,7 +43,7 @@ key. MCP sessions and pending grant waits require one replica.
 */}}
 {{- define "skill-manager.githubOAuthClient" -}}
 {{- $client := .Values.github.oauthClient -}}
-{{- $shared := .Values.githubOAuth -}}
+{{- $shared := (include "skill-manager.githubOAuth.direct" . | fromJson) -}}
 {{- if $shared.provider -}}
 {{- if or $client.clientID $client.existingSecret -}}
 {{- fail "configure only one of githubOAuth and github.oauthClient" -}}
@@ -105,7 +105,7 @@ githubOAuthClient.
 - --enable-oauth=true
 {{- end }}
 {{- if .githubExchange }}
-{{- with $values.github.tokenExchange }}
+{{- with (include "skill-manager.githubOAuth.exchange" $root | fromJson) }}
 - --github-token-exchange-endpoint={{ .tokenEndpoint }}
 - --github-token-exchange-audience={{ .audience }}
 {{- with .clientID }}

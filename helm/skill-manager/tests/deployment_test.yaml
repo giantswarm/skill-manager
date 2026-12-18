@@ -559,10 +559,11 @@ tests:
       oauth.enabled: true
       global.domain: example.com
       global.identity: {issuerUrl: 'https://dex.example.test', clientId: platform, existingSecret: oauth}
-      githubOAuth:
-        provider: github
-        clientID: fixture-app
-        clientSecretRef: {name: github-app, key: oauth-secret}
+      github:
+        oauth:
+          client:
+            id: fixture-app
+            secretKeyRef: {name: github-app, key: oauth-secret}
     asserts:
       - contains:
           path: spec.template.spec.containers[0].args

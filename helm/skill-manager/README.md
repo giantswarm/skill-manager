@@ -26,6 +26,15 @@ Owns the Agent Platform's skill sources, lists their skills and pins skills and 
 | githubOAuth.clientID | string | `""` |  |
 | githubOAuth.clientSecretRef.name | string | `""` |  |
 | githubOAuth.clientSecretRef.key | string | `"clientSecret"` |  |
+| github.oauth.client.id | string | `""` |  |
+| github.oauth.client.secretKeyRef.name | string | `""` |  |
+| github.oauth.client.secretKeyRef.key | string | `"clientSecret"` |  |
+| github.oauth.tokenExchange.tokenEndpoint | string | `""` |  |
+| github.oauth.tokenExchange.audience | string | `""` | RFC 8693 audience that releases the grant, also the App named in the `grant_required` answer and in the MCPServer's `auth.providerApps`. Required with `tokenEndpoint`. |
+| github.oauth.tokenExchange.clientID | string | `""` | Confidential client ID at the broker. Empty: read from the Secret's `client-id` key. |
+| github.oauth.tokenExchange.clientSecret | string | `""` | Client secret, rendered into the Secret `<fullname>-github-token-exchange`; prefer `existingSecret`. |
+| github.oauth.tokenExchange.existingSecret | string | `""` | Existing Secret in the release namespace with `client-secret` (and `client-id` when `clientID` is empty). |
+| github.oauth.tokenExchange.caSecretName | string | `""` | Optional existing Secret with `ca.crt` for the broker's private CA. |
 | github.enabled | bool | `false` | Enable private repository access with the legacy `oauthClient` or `tokenExchange` settings. Direct authorization via `githubOAuth` enables private repository access independently. |
 | github.apiURL | string | `"https://api.github.com"` | GitHub API base URL: discovery, pinning, the person's access to a private repository. |
 | github.apiUrl | string | `""` | Deprecated: use `apiURL`. Honoured only while `apiURL` is left at its default; `apiURL` wins once it is changed. |
