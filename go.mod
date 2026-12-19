@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/giantswarm/mcp-oauth v1.42.0
-	github.com/giantswarm/mcp-toolkit v0.23.5
+	github.com/giantswarm/mcp-toolkit v0.23.6
 	github.com/giantswarm/mcp-toolkit/telemetry v0.3.0
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/golang-jwt/jwt/v5 v5.4.0
