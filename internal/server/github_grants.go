@@ -6,16 +6,11 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/giantswarm/mcp-oauth/oauthconfig"
-	"github.com/giantswarm/mcp-oauth/providers"
-	"github.com/giantswarm/mcp-oauth/providers/github"
 	"github.com/giantswarm/mcp-oauth/thirdparty"
 	"golang.org/x/oauth2"
 
@@ -80,8 +75,8 @@ type GitHubGrants struct {
 // is, their stored grant, and the answer to GitHub refusing one of their
 // tokens.
 type grantRuntime struct {
-	server interface {
-		SubjectIdentifier(*providers.UserInfo) (providers.SubjectIdentifier, error)
+	caller interface {
+		UserGrantKey(context.Context, string) (thirdparty.GrantKey, error)
 	}
 	grants interface {
 		Token(context.Context, thirdparty.GrantKey) (*oauth2.Token, error)
@@ -113,26 +108,21 @@ func (g *GitHubGrants) Grant() catalog.GitHubGrant {
 // its connect URL and redirection endpoint on mux. Grants are kept in the
 // storage of o's tokens, so they survive a restart with Valkey storage.
 func (g *GitHubGrants) bind(o *oauthRuntime, mux *http.ServeMux) error {
-	secret, err := os.ReadFile(g.config.ClientSecretFile)
-	clientSecret := strings.TrimSpace(string(secret))
-	if err != nil || clientSecret == "" {
-		return errors.New("skill-manager's GitHub grants: the GitHub App's client secret file is unreadable or empty")
+	client, err := oauthconfig.NewGitHubAppClient(oauthconfig.GitHubAppClientSettings{
+		Name: githubRegistration, ClientID: g.config.ClientID, ClientSecretFile: g.config.ClientSecretFile,
+	})
+	if err != nil {
+		return fmt.Errorf("skill-manager's GitHub grants: %w", err)
 	}
-	grants, err := o.registerThirdPartyGrants(mux, oauthconfig.ThirdPartyGrantsSettings{
+	grants, err := o.runtime.RegisterThirdPartyGrants(mux, oauthconfig.ThirdPartyGrantsSettings{
 		ResourceName: resourceName,
-		Clients: []oauthconfig.ThirdPartyClient{{
-			Name:        githubRegistration,
-			DisplayName: "GitHub",
-			NewProvider: func(redirectURL string) (providers.Provider, error) {
-				return github.NewProvider(&github.Config{ClientID: g.config.ClientID, ClientSecret: clientSecret, RedirectURL: redirectURL})
-			},
-		}},
+		Clients:      []oauthconfig.ThirdPartyClient{client},
 		OnGrantSaved: g.saved.notify,
 	})
 	if err != nil {
 		return fmt.Errorf("skill-manager's GitHub grants: %w", err)
 	}
-	g.runtime.Store(&grantRuntime{server: o.server, grants: grants})
+	g.runtime.Store(&grantRuntime{caller: o.runtime, grants: grants})
 	return nil
 }
 
@@ -153,15 +143,13 @@ func (g *GitHubGrants) token(ctx context.Context) (catalog.UserToken, error) {
 	if person.Delegated {
 		return catalog.UserToken{}, fmt.Errorf("%w: a private skill repository is read with your own GitHub grant, which an agent acting for you does not receive", catalog.ErrForbidden)
 	}
-	user, ok := handler.UserInfoFromContext(ctx)
-	if !ok {
-		return catalog.UserToken{}, fmt.Errorf("%w: a private skill repository needs your verified platform identity to use your GitHub authorization", catalog.ErrForbidden)
+	key, err := runtime.caller.UserGrantKey(ctx, githubRegistration)
+	if errors.Is(err, thirdparty.ErrDelegatedCaller) {
+		return catalog.UserToken{}, fmt.Errorf("%w: a private skill repository is read with your own GitHub grant, which an agent acting for you does not receive", catalog.ErrForbidden)
 	}
-	owner, err := runtime.server.SubjectIdentifier(user)
 	if err != nil {
 		return catalog.UserToken{}, fmt.Errorf("%w: a private skill repository needs your verified platform identity to use your GitHub authorization", catalog.ErrForbidden)
 	}
-	key := thirdparty.GrantKey{Owner: owner, Client: githubRegistration}
 
 	accepted := catalog.ConnectAccepted(ctx)
 	var saved <-chan struct{}

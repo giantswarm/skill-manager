@@ -37,7 +37,7 @@ func TestLegacyClientIsAskedWithTheConnectURLInItsSession(t *testing.T) {
 	elicitor, err := urlelicitationmcpgo.New(sealer)
 	require.NoError(t, err)
 	svc := catalog.New(catalogtest.Lister{}, &catalogtest.Pinner{}).WithGitHubGrant(grants.Grant())
-	srv, err := New(Config{Addr: "127.0.0.1:0", OAuth: &cfg, GitHubGrants: grants}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test", elicitor, quiet()), quiet())
+	srv, err := New(Config{Addr: "127.0.0.1:0", OAuth: &cfg, GitHubGrants: grants}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test", elicitor), quiet())
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)

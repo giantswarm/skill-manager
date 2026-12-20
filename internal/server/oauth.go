@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,7 +17,6 @@ import (
 	"github.com/giantswarm/mcp-oauth/providers/oidc"
 	"github.com/giantswarm/mcp-oauth/security"
 	oauthserver "github.com/giantswarm/mcp-oauth/server"
-	"github.com/giantswarm/mcp-oauth/thirdparty"
 
 	"github.com/giantswarm/skill-manager/internal/api"
 	"github.com/giantswarm/skill-manager/internal/identity"
@@ -39,12 +37,10 @@ type OAuthConfig struct {
 }
 
 type oauthRuntime struct {
-	server                   *oauthserver.Server
-	handler                  *handler.Handler
-	registerThirdPartyGrants func(*http.ServeMux, oauthconfig.ThirdPartyGrantsSettings) (*thirdparty.Grants, error)
-	cleanup                  func(context.Context) error
-	mcpPath                  string
-	log                      *slog.Logger
+	runtime *oauthconfig.Runtime
+	handler *handler.Handler
+	cleanup func(context.Context) error
+	log     *slog.Logger
 }
 
 func newOAuth(cfg OAuthConfig, mcpPath string, log *slog.Logger) (*oauthRuntime, error) {
@@ -68,8 +64,7 @@ func newOAuth(cfg OAuthConfig, mcpPath string, log *slog.Logger) (*oauthRuntime,
 	log.Info("OAuth resource server enabled", "issuer", serverConfig.Issuer,
 		"authorizationServer", !serverConfig.DisableAuthorizationServer,
 		"trustedAudiences", serverConfig.TrustedAudiences, "trustedIssuers", len(settings.TrustedIssuers))
-	return &oauthRuntime{server: runtime.Server, handler: runtime.Handler, registerThirdPartyGrants: runtime.RegisterThirdPartyGrants,
-		cleanup: cleanup, mcpPath: mcpPath, log: log}, nil
+	return &oauthRuntime{runtime: runtime, handler: runtime.Handler, cleanup: cleanup, log: log}, nil
 }
 
 // protectedResources adds the REST API and the MCP endpoint to the protected
@@ -107,7 +102,7 @@ func protectedResources(configuration *oauthserver.Config, mcpPath string) map[s
 }
 
 func (o *oauthRuntime) register(mux *http.ServeMux) {
-	o.handler.RegisterOAuthRoutes(mux, handler.OAuthRoutesOptions{MCPPath: o.mcpPath, IncludeMetadata: true})
+	o.handler.RegisterOAuthRoutes(mux, handler.OAuthRoutesOptions{IncludeMetadata: true})
 }
 
 // protect requires a valid bearer token (mcp-oauth ValidateToken: this
@@ -115,21 +110,6 @@ func (o *oauthRuntime) register(mux *http.ServeMux) {
 // and then attaches the caller to the request.
 func (o *oauthRuntime) protect(next http.Handler) http.Handler {
 	return o.handler.ValidateToken(o.attachIdentity(next))
-}
-
-// sessionOwner names the caller that owns a 2025-11-25 MCP session: the
-// account behind the validated bearer at its issuer, and whether an agent
-// acts for it, so neither another person nor an agent acting for this one
-// uses the session. A caller with no subject identifier gets a value no
-// other request repeats, so its session serves no later request.
-func (o *oauthRuntime) sessionOwner(r *http.Request) string {
-	id, _ := identity.FromContext(r.Context())
-	info, _ := handler.UserInfoFromContext(r.Context())
-	subject, err := o.server.SubjectIdentifier(info)
-	if id == nil || err != nil {
-		return rand.Text()
-	}
-	return fmt.Sprintf("%q %q %t", subject.Issuer, subject.Subject, id.Delegated)
 }
 
 // attachIdentity translates the validated mcp-oauth user into the request's

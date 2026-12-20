@@ -96,7 +96,7 @@ func send(t *testing.T, svc *catalog.Service, elicitor *URLElicitor, msg map[str
 	ctx := handler.ContextWithUserInfo(t.Context(), &providers.UserInfo{ID: "alice"})
 	raw, err := json.Marshal(msg)
 	require.NoError(t, err)
-	out, err := json.Marshal(NewMCPServer(svc, "test", elicitor, nil).HandleMessage(ctx, raw))
+	out, err := json.Marshal(NewMCPServer(svc, "test", elicitor).HandleMessage(ctx, raw))
 	require.NoError(t, err)
 	var parsed map[string]any
 	require.NoError(t, json.Unmarshal(out, &parsed), string(out))
@@ -131,7 +131,7 @@ func TestMissingGrantIsAURLElicitationOfTheConnectURL(t *testing.T) {
 }
 
 func TestDeclinedConnectEndsTheCall(t *testing.T) {
-	for action, outcome := range map[string]string{"decline": "declined", "cancel": "cancelled"} {
+	for _, action := range []string{"decline", "cancel"} {
 		t.Run(action, func(t *testing.T) {
 			grant := &connectGrant{}
 			svc, elicitor := privateService(grant), newElicitor(t)
@@ -144,7 +144,7 @@ func TestDeclinedConnectEndsTheCall(t *testing.T) {
 			answer := send(t, svc, elicitor, privateResolve(retry))
 			result := answer["result"].(map[string]any)
 			require.Equal(t, true, result["isError"], answer)
-			require.Contains(t, result["content"].([]any)[0].(map[string]any)["text"], outcome)
+			require.NotContains(t, result["content"].([]any)[0].(map[string]any)["text"], connectURL)
 			require.Equal(t, calls, grant.calls, "the grant is not asked again")
 		})
 	}

@@ -272,7 +272,7 @@ func runServe(ctx context.Context, o *serveOptions) error {
 	}
 	log.Info("skill sources configured", "sources", len(sources), "githubApp", o.appID != "", "githubTokenExchange", o.githubExchangeEndpoint != "", "githubOAuthClient", o.oauthClientID != "")
 
-	srv, err := server.New(srvCfg, api.NewREST(svc, log), api.NewMCPServer(svc, build.Version, elicitor, log), log)
+	srv, err := server.New(srvCfg, api.NewREST(svc, log), api.NewMCPServer(svc, build.Version, elicitor), log)
 	if err != nil {
 		return err
 	}

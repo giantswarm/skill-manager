@@ -16,6 +16,7 @@ import (
 
 	"github.com/giantswarm/mcp-toolkit/health"
 	"github.com/giantswarm/mcp-toolkit/httpx"
+	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 
@@ -128,14 +129,8 @@ func (s *Server) mcpSessions(cfg Config) []mcpserver.StreamableHTTPOption {
 	if cfg.GitHubGrants == nil {
 		return append(options, mcpserver.WithStateLess(true))
 	}
-	return append(options,
-		mcpserver.WithStateful(true),
-		mcpserver.WithSessionOwner(s.oauth.sessionOwner),
-		mcpserver.WithSessionIdleTTL(mcpSessionIdleTTL))
+	return append(options, urlelicitationmcpgo.CallerBoundLegacySessionOptions(s.oauth.runtime.SessionOwner, time.Hour)...)
 }
-
-// mcpSessionIdleTTL is how long a 2025-11-25 session no request used is kept.
-const mcpSessionIdleTTL = time.Hour
 
 // traced opens a server span per request, joined to an inbound traceparent,
 // named after the matched route so the name stays low-cardinality. Probes

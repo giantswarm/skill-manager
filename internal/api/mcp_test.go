@@ -22,7 +22,7 @@ import (
 // whether it is an error result.
 func callTool(t *testing.T, svc *catalog.Service, name string, args map[string]any) (string, bool) {
 	t.Helper()
-	srv := NewMCPServer(svc, "test", nil, nil)
+	srv := NewMCPServer(svc, "test", nil)
 	raw, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}})
 	require.NoError(t, err)
 	out, err := json.Marshal(srv.HandleMessage(t.Context(), raw))
@@ -102,7 +102,7 @@ func TestMCPResolveSkillsRefusesUnknownFields(t *testing.T) {
 // The server advertises the Giant Swarm logo as its icon, which muster shows
 // as the connector's icon.
 func TestMCPServerAdvertisesGiantSwarmIcon(t *testing.T) {
-	srv := NewMCPServer(newCatalog(), "test", nil, nil)
+	srv := NewMCPServer(newCatalog(), "test", nil)
 	raw, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{
 		"protocolVersion": mcp.LATEST_PROTOCOL_VERSION,
 		"capabilities":    map[string]any{},
