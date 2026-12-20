@@ -152,7 +152,7 @@ func TestForwardedIDTokenBecomesTheCaller(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			o, err := newOAuth(OAuthConfig{Settings: oauthSettings(t, environment)}, "/mcp", quiet())
 			require.NoError(t, err)
-			require.True(t, o.server.Config.EnableClientIDMetadataDocuments)
+			require.True(t, o.runtime.Server.Config.EnableClientIDMetadataDocuments)
 			t.Cleanup(func() { o.shutdown(context.WithoutCancel(t.Context())) })
 
 			var seen struct {
@@ -262,7 +262,7 @@ func TestServerGuardsRESTAndMCPButNotProbes(t *testing.T) {
 	idp := newFakeIdP(t)
 	svc := catalog.New(catalogtest.Lister{}, &catalogtest.Pinner{})
 	cfg := idp.config(t)
-	srv, err := New(Config{Addr: "127.0.0.1:0", OAuth: &cfg}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test", nil, nil), quiet())
+	srv, err := New(Config{Addr: "127.0.0.1:0", OAuth: &cfg}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test", nil), quiet())
 	require.NoError(t, err)
 	t.Cleanup(func() { srv.oauth.shutdown(context.Background()) })
 	ts := httptest.NewServer(srv.Handler())
@@ -329,10 +329,10 @@ func TestResourceServerOnlyValidatesForwardedDexToken(t *testing.T) {
 	cfg := OAuthConfig{Settings: oauthSettings(t, environment)}
 	require.Nil(t, cfg.Settings.Dex, "no Dex client")
 	svc := catalog.New(catalogtest.Lister{}, &catalogtest.Pinner{})
-	srv, err := New(Config{Addr: "127.0.0.1:0", OAuth: &cfg}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test", nil, nil), quiet())
+	srv, err := New(Config{Addr: "127.0.0.1:0", OAuth: &cfg}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test", nil), quiet())
 	require.NoError(t, err)
 	t.Cleanup(func() { srv.oauth.shutdown(context.WithoutCancel(t.Context())) })
-	require.True(t, srv.oauth.server.Config.DisableAuthorizationServer)
+	require.True(t, srv.oauth.runtime.Server.Config.DisableAuthorizationServer)
 
 	call := func(path, bearer string) *httptest.ResponseRecorder {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
@@ -363,7 +363,7 @@ func TestIntrospectionIsOff(t *testing.T) {
 	idp := newPrivateIdP(t, "")
 	cfg := idp.config(t)
 	svc := catalog.New(catalogtest.Lister{}, &catalogtest.Pinner{})
-	srv, err := New(Config{Addr: "127.0.0.1:0", OAuth: &cfg}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test", nil, nil), quiet())
+	srv, err := New(Config{Addr: "127.0.0.1:0", OAuth: &cfg}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test", nil), quiet())
 	require.NoError(t, err)
 	t.Cleanup(func() { srv.oauth.shutdown(context.WithoutCancel(t.Context())) })
 	rec := httptest.NewRecorder()

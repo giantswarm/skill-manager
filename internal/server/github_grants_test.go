@@ -33,11 +33,12 @@ var alice = providers.SubjectIdentifier{Issuer: "https://dex.example", Subject: 
 // subjects names alice, and nobody else, at the provider.
 type subjects struct{}
 
-func (subjects) SubjectIdentifier(user *providers.UserInfo) (providers.SubjectIdentifier, error) {
-	if user == nil || user.ID != alice.Subject {
-		return providers.SubjectIdentifier{}, errors.New("no subject identifier")
+func (subjects) UserGrantKey(ctx context.Context, registration string) (thirdparty.GrantKey, error) {
+	user, ok := handler.UserInfoFromContext(ctx)
+	if !ok || user == nil || user.ID != alice.Subject {
+		return thirdparty.GrantKey{}, thirdparty.ErrUnverifiedCaller
 	}
-	return alice, nil
+	return thirdparty.GrantKey{Owner: alice, Client: registration}, nil
 }
 
 // grantStore is mcp-oauth's memory grant store, whose sealed grant is the
@@ -115,7 +116,7 @@ func newGrants(t *testing.T, store *grantStore, fallback *catalog.GitHubGrant) *
 	t.Helper()
 	g, err := NewGitHubGrants(GitHubGrantsConfig{ClientID: "Iv1.client", ClientSecretFile: "/secret", App: "skills-app", Fallback: fallback})
 	require.NoError(t, err)
-	g.runtime.Store(&grantRuntime{server: subjects{}, grants: store})
+	g.runtime.Store(&grantRuntime{caller: subjects{}, grants: store})
 	return g
 }
 
@@ -281,7 +282,7 @@ func TestNegativeWaitDoesNotWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		g, err := NewGitHubGrants(GitHubGrantsConfig{ClientID: "Iv1.client", ClientSecretFile: "/secret", App: "skills-app", Wait: -1})
 		require.NoError(t, err)
-		g.runtime.Store(&grantRuntime{server: subjects{}, grants: newGrantStore(t)})
+		g.runtime.Store(&grantRuntime{caller: subjects{}, grants: newGrantStore(t)})
 		start := time.Now()
 		_, err = g.Grant().Token(catalog.ContextWithConnectAccepted(asPerson(t.Context(), alice.Subject, false)))
 		requireAsked(t, err)
@@ -326,7 +327,7 @@ func TestServerServesTheConnectFlowOnTheIssuer(t *testing.T) {
 	own, err := NewGitHubGrants(GitHubGrantsConfig{ClientID: "Iv1.client", ClientSecretFile: secret, App: "skills-app"})
 	require.NoError(t, err)
 	svc := catalog.New(catalogtest.Lister{}, &catalogtest.Pinner{})
-	srv, err := New(Config{Addr: "127.0.0.1:0", OAuth: &cfg, GitHubGrants: own}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test", nil, nil), quiet())
+	srv, err := New(Config{Addr: "127.0.0.1:0", OAuth: &cfg, GitHubGrants: own}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test", nil), quiet())
 	require.NoError(t, err)
 	t.Cleanup(func() { srv.oauth.shutdown(context.Background()) })
 
@@ -350,7 +351,7 @@ func TestServerRefusesGitHubGrantsWithoutOAuth(t *testing.T) {
 	own, err := NewGitHubGrants(GitHubGrantsConfig{ClientID: "Iv1.client", ClientSecretFile: "/secret"})
 	require.NoError(t, err)
 	svc := catalog.New(catalogtest.Lister{}, &catalogtest.Pinner{})
-	_, err = New(Config{Addr: "127.0.0.1:0", GitHubGrants: own}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test", nil, nil), quiet())
+	_, err = New(Config{Addr: "127.0.0.1:0", GitHubGrants: own}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test", nil), quiet())
 	require.Error(t, err)
 }
 

@@ -15,7 +15,7 @@ import (
 
 // docsServer registers every tool; the descriptions need no source.
 var docsServer = sync.OnceValue(func() *mcpserver.MCPServer {
-	return NewMCPServer(newCatalog(), "docs", nil, nil)
+	return NewMCPServer(newCatalog(), "docs", nil)
 })
 
 // TestToolsDocIsCurrent keeps docs/tools.md — every tool's description and
