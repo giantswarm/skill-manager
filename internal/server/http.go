@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/giantswarm/mcp-oauth/handler"
+
 	"github.com/giantswarm/mcp-toolkit/health"
 	"github.com/giantswarm/mcp-toolkit/httpx"
 	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
@@ -129,7 +131,7 @@ func (s *Server) mcpSessions(cfg Config) []mcpserver.StreamableHTTPOption {
 	if cfg.GitHubGrants == nil {
 		return append(options, mcpserver.WithStateLess(true))
 	}
-	return append(options, urlelicitationmcpgo.CallerBoundLegacySessionOptions(s.oauth.runtime.SessionOwner, time.Hour)...)
+	return append(options, urlelicitationmcpgo.CallerBoundLegacySessionOptions(handler.AuthorizationContextID, time.Hour)...)
 }
 
 // traced opens a server span per request, joined to an inbound traceparent,
