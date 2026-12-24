@@ -97,7 +97,7 @@ var itemSchema = map[string]any{
 	},
 }
 
-// NewMCPServer builds the MCP server with its tracing and metrics middleware.
+// NewMCPServer builds the MCP server with its tool policy and tracing.
 // With elicitor, a call that needs the person to connect GitHub to
 // skill-manager is answered with a URL elicitation of the connect URL.
 func NewMCPServer(svc *catalog.Service, version string, elicitor *URLElicitor) *mcpserver.MCPServer {
