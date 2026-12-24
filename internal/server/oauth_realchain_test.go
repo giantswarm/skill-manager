@@ -20,12 +20,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/net/dns/dnsmessage"
-
-	"github.com/giantswarm/skill-manager/internal/identity"
 )
 
 // privateIdP is an OIDC issuer the production chain reaches as it reaches
@@ -250,8 +249,8 @@ func callThroughChain(t *testing.T, cfg OAuthConfig, bearer string) (int, string
 	})
 	var caller string
 	h := o.protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if id, ok := identity.FromContext(r.Context()); ok {
-			caller = id.String()
+		if user, ok := handler.UserInfoFromContext(r.Context()); ok {
+			caller = user.Email
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))

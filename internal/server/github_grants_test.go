@@ -25,7 +25,6 @@ import (
 	"github.com/giantswarm/skill-manager/internal/api"
 	"github.com/giantswarm/skill-manager/internal/catalog"
 	"github.com/giantswarm/skill-manager/internal/catalog/catalogtest"
-	"github.com/giantswarm/skill-manager/internal/identity"
 )
 
 var alice = providers.SubjectIdentifier{Issuer: "https://dex.example", Subject: "alice-sub"}
@@ -37,6 +36,9 @@ func (subjects) UserGrantKey(ctx context.Context, registration string) (thirdpar
 	user, ok := handler.UserInfoFromContext(ctx)
 	if !ok || user == nil || user.ID != alice.Subject {
 		return thirdparty.GrantKey{}, thirdparty.ErrUnverifiedCaller
+	}
+	if user.IsOBO() {
+		return thirdparty.GrantKey{}, thirdparty.ErrDelegatedCaller
 	}
 	return thirdparty.GrantKey{Owner: alice, Client: registration}, nil
 }
@@ -122,8 +124,11 @@ func newGrants(t *testing.T, store *grantStore, fallback *catalog.GitHubGrant) *
 
 // asPerson is a call of the person whose validated token names subject.
 func asPerson(ctx context.Context, subject string, delegated bool) context.Context {
-	ctx = identity.ContextWith(ctx, &identity.Identity{Subject: subject, Delegated: delegated})
-	return handler.ContextWithUserInfo(ctx, &providers.UserInfo{ID: subject})
+	user := &providers.UserInfo{ID: subject}
+	if delegated {
+		user.ActorSubject = "agent"
+	}
+	return handler.ContextWithUserInfo(ctx, user)
 }
 
 func requireAsked(t *testing.T, err error) {
@@ -331,7 +336,7 @@ func TestServerServesTheConnectFlowOnTheIssuer(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { srv.oauth.shutdown(context.Background()) })
 
-	_, err = own.Grant().Token(handler.ContextWithUserInfo(identity.ContextWith(t.Context(), &identity.Identity{Subject: "alice-sub"}),
+	_, err = own.Grant().Token(handler.ContextWithUserInfo(t.Context(),
 		&providers.UserInfo{ID: "alice-sub", Issuer: idp.issuer, TokenSource: providers.TokenSourceTrustedIssuer}))
 	grant, ok := errors.AsType[*catalog.ErrGrantRequired](err)
 	require.True(t, ok, "%v", err)

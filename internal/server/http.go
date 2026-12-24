@@ -11,16 +11,15 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/giantswarm/mcp-oauth/handler"
 
 	"github.com/giantswarm/mcp-toolkit/health"
 	"github.com/giantswarm/mcp-toolkit/httpx"
+	"github.com/giantswarm/mcp-toolkit/telemetry/tracing"
 	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	mcpserver "github.com/mark3labs/mcp-go/server"
-	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 
 	"github.com/giantswarm/skill-manager/internal/api"
 )
@@ -47,10 +46,11 @@ type Config struct {
 
 // Server is the assembled HTTP server.
 type Server struct {
-	http  *http.Server
-	mcp   *mcpserver.StreamableHTTPServer
-	oauth *oauthRuntime
-	log   *slog.Logger
+	http   *http.Server
+	mcp    *mcpserver.StreamableHTTPServer
+	oauth  *oauthRuntime
+	probes *health.Health
+	log    *slog.Logger
 }
 
 // New builds the server.
@@ -65,7 +65,7 @@ func New(cfg Config, rest *api.REST, mcpSrv *mcpserver.MCPServer, log *slog.Logg
 	probes := health.New()
 	probes.Mount(mux)
 
-	s := &Server{log: log}
+	s := &Server{probes: probes, log: log}
 	if cfg.OAuth != nil {
 		o, err := newOAuth(*cfg.OAuth, cfg.MCPPath, log)
 		if err != nil {
@@ -100,14 +100,11 @@ func New(cfg Config, rest *api.REST, mcpSrv *mcpserver.MCPServer, log *slog.Logg
 		if err != nil {
 			return nil, fmt.Errorf("MCP origin policy: %w", err)
 		}
-		// mcp-go reads a POST body whole before validating it
-		// (CVE-2026-108859); the bound keeps that read to what the REST API
-		// accepts.
-		mux.Handle(cfg.MCPPath, http.MaxBytesHandler(protected, maxMCPBodyBytes))
+		mux.Handle(cfg.MCPPath, protected)
 	}
 	s.http = &http.Server{
 		Addr:              cfg.Addr,
-		Handler:           traced(mux),
+		Handler:           tracing.HTTPHandler(mux, "skill-manager"),
 		ReadHeaderTimeout: 10 * time.Second,
 		// No WriteTimeout: MCP streams outlive any fixed value.
 		IdleTimeout: 120 * time.Second,
@@ -134,27 +131,6 @@ func (s *Server) mcpSessions(cfg Config) []mcpserver.StreamableHTTPOption {
 	return append(options, urlelicitationmcpgo.CallerBoundLegacySessionOptions(handler.AuthorizationContextID, time.Hour)...)
 }
 
-// traced opens a server span per request, joined to an inbound traceparent,
-// named after the matched route so the name stays low-cardinality. Probes
-// are not traced.
-func traced(mux *http.ServeMux) http.Handler {
-	return otelhttp.NewHandler(mux, "skill-manager",
-		otelhttp.WithFilter(func(r *http.Request) bool {
-			return r.URL.Path != "/healthz" && r.URL.Path != "/readyz"
-		}),
-		otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string {
-			switch {
-			case r.Pattern == "":
-				return r.Method
-			case strings.Contains(r.Pattern, " "):
-				return r.Pattern
-			default:
-				return r.Method + " " + r.Pattern
-			}
-		}),
-	)
-}
-
 // guard requires an authenticated caller when OAuth is on.
 func (s *Server) guard(next http.Handler) http.Handler {
 	if s.oauth == nil {
@@ -162,9 +138,6 @@ func (s *Server) guard(next http.Handler) http.Handler {
 	}
 	return s.oauth.protect(next)
 }
-
-// maxMCPBodyBytes bounds an MCP request body, as the REST API bounds its own.
-const maxMCPBodyBytes = 1 << 20
 
 // Handler exposes the mux (tests).
 func (s *Server) Handler() http.Handler { return s.http.Handler }
@@ -178,31 +151,23 @@ func (s *Server) Run(ctx context.Context) error {
 			s.oauth.shutdown(oauthCtx)
 		}()
 	}
-	const shutdownTimeout = 15 * time.Second
-	var cancelDrain context.CancelFunc
 	s.log.Info("listening", "addr", s.http.Addr)
-	err := httpx.RunWithShutdownContext(ctx, s.http, shutdownTimeout, func() context.Context {
-		var drainCtx context.Context
-		drainCtx, cancelDrain = s.beginDrain(ctx, shutdownTimeout)
-		return drainCtx
-	})
-	if cancelDrain != nil {
-		cancelDrain()
-	}
-	if err != nil {
+	base := func() context.Context { return context.WithoutCancel(ctx) }
+	if err := httpx.RunWithShutdown(ctx, s.http, 15*time.Second, base, s.drain); err != nil {
 		return fmt.Errorf("http server: %w", err)
 	}
 	s.log.Info("server stopped")
 	return nil
 }
 
-func (s *Server) beginDrain(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
-	drainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
-	// An open MCP stream prevents the HTTP listener from draining.
+// drain takes the server out of rotation, ends the open MCP streams, which
+// would keep the listener from draining, and waits for the requests in flight.
+func (s *Server) drain(ctx context.Context) error {
+	s.probes.SetReady(false)
 	if s.mcp != nil {
-		if err := s.mcp.Shutdown(drainCtx); err != nil {
+		if err := s.mcp.Shutdown(ctx); err != nil {
 			s.log.Warn("closing MCP sessions", "error", err)
 		}
 	}
-	return drainCtx, cancel
+	return s.http.Shutdown(ctx)
 }

@@ -15,7 +15,6 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/giantswarm/skill-manager/internal/catalog"
-	"github.com/giantswarm/skill-manager/internal/identity"
 )
 
 // githubRegistration names skill-manager's GitHub App among its third-party
@@ -135,13 +134,6 @@ func (g *GitHubGrants) token(ctx context.Context) (catalog.UserToken, error) {
 	runtime := g.runtime.Load()
 	if runtime == nil {
 		return catalog.UserToken{}, errors.New("GitHub authorization is unavailable")
-	}
-	person, ok := identity.FromContext(ctx)
-	if !ok {
-		return catalog.UserToken{}, fmt.Errorf("%w: a private skill repository needs your verified platform identity to use your GitHub authorization", catalog.ErrForbidden)
-	}
-	if person.Delegated {
-		return catalog.UserToken{}, fmt.Errorf("%w: a private skill repository is read with your own GitHub grant, which an agent acting for you does not receive", catalog.ErrForbidden)
 	}
 	key, err := runtime.caller.UserGrantKey(ctx, githubRegistration)
 	if errors.Is(err, thirdparty.ErrDelegatedCaller) {

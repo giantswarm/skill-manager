@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/giantswarm/mcp-toolkit/httpx"
+	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -54,7 +55,7 @@ func TestServerMountsHealthRESTAndMCP(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 
 	// A body beyond the bound is refused, and the endpoint keeps answering.
-	big := `{"jsonrpc":"2.0","id":2,"method":"ping","params":{"pad":"` + strings.Repeat("x", maxMCPBodyBytes) + `"}}`
+	big := `{"jsonrpc":"2.0","id":2,"method":"ping","params":{"pad":"` + strings.Repeat("x", mcpserver.DefaultMaxRequestBodyBytes) + `"}}`
 	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(big))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
@@ -190,4 +191,20 @@ func TestMCPIsStateless(t *testing.T) {
 	srv.Handler().ServeHTTP(w, r)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), "list_skills", "a request without a session is answered")
+}
+
+// A pod that shuts down leaves the Service's endpoints before it stops
+// answering.
+func TestDrainTurnsReadinessOff(t *testing.T) {
+	svc := catalog.New(catalogtest.Lister{}, &catalogtest.Pinner{})
+	srv, err := New(Config{Addr: "127.0.0.1:0"}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test", nil), quiet())
+	require.NoError(t, err)
+	ready := func() int {
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		return w.Code
+	}
+	require.Equal(t, http.StatusOK, ready())
+	require.NoError(t, srv.drain(t.Context()))
+	require.Equal(t, http.StatusServiceUnavailable, ready())
 }

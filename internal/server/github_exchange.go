@@ -13,10 +13,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/giantswarm/mcp-oauth/providers/oidc"
 
 	"github.com/giantswarm/skill-manager/internal/catalog"
-	"github.com/giantswarm/skill-manager/internal/identity"
 )
 
 // DefaultGitHubAPIURL is GitHub's REST API.
@@ -96,14 +96,12 @@ func newGitHubExchange(configuration GitHubExchangeConfig, client *http.Client) 
 	exchanger := oidc.NewTokenExchangeClientWithOptions(oidc.TokenExchangeClientOptions{HTTPClient: client, Logger: logger})
 	app := configuration.Audience
 	token := func(ctx context.Context) (string, error) {
-		person, ok := identity.FromContext(ctx)
-		subjectToken, hasToken := identity.TokenFromContext(ctx)
-		if !ok || !hasToken || subjectToken == "" {
+		person, ok := handler.UserInfoFromContext(ctx)
+		subjectToken, err := handler.ProviderIDTokenFromContext(ctx)
+		if !ok || person == nil || err != nil {
 			return "", fmt.Errorf("%w: a private skill repository needs your verified platform identity to fetch your GitHub authorization", catalog.ErrForbidden)
 		}
-		// A delegated caller, or one whose token cannot show it is not,
-		// never receives the person's GitHub grant.
-		if claims, err := oidc.ParseUnverifiedClaims(subjectToken); err != nil || claims["act"] != nil || person.Delegated {
+		if person.IsOBO() {
 			return "", fmt.Errorf("%w: a private skill repository is read with your own GitHub grant, which an agent acting for you does not receive", catalog.ErrForbidden)
 		}
 		secret, err := os.ReadFile(configuration.ClientSecretFile)
