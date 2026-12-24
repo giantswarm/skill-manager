@@ -27,7 +27,7 @@ const (
 )
 
 // Pinner answers like GitHub and a registry would: refs of SkillsRepo,
-// PrivateRepo readable by alice only (her login, or her user token
+// PrivateRepo readable by alice only (her login, or her user access token
 // "ghu-alice"; "ghu-revoked" is a token GitHub refuses), OCI tags of one
 // image, and the paths that exist at every commit.
 type Pinner struct {
@@ -83,15 +83,15 @@ func (p *Pinner) RequireReadable(_ context.Context, repoURL string) error {
 	return nil
 }
 
-func (p *Pinner) RequireReadableAs(_ context.Context, repoURL, userToken string) error {
+func (p *Pinner) RequireReadableAs(_ context.Context, repoURL, userAccessToken string) error {
 	p.record("readable-as " + repoURL)
 	switch {
 	case repoURL == MissingRepo:
 		return fmt.Errorf("%w: %w: %s: GitHub answered 404", skills.ErrUnresolvable, skills.ErrNotFound, repoURL)
-	case repoURL != PrivateRepo, userToken == "ghu-alice":
+	case repoURL != PrivateRepo, userAccessToken == "ghu-alice":
 		return nil
-	case userToken == "ghu-revoked":
-		return fmt.Errorf("%w: %s", skills.ErrUserTokenRefused, repoURL)
+	case userAccessToken == "ghu-revoked":
+		return fmt.Errorf("%w: %s", skills.ErrUserAccessTokenRefused, repoURL)
 	}
 	return fmt.Errorf("%w: %s is private and your GitHub account cannot read it", skills.ErrNotReadable, repoURL)
 }

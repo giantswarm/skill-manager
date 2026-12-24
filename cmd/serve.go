@@ -105,19 +105,19 @@ environment variable named next to it; flags win over the environment.`,
 	f.StringVar(&o.mcpPath, "mcp-path", envOr("SKILL_MANAGER_MCP_PATH", "/mcp"), "MCP endpoint path (SKILL_MANAGER_MCP_PATH)")
 	f.StringVar(&o.sources, "sources", envOr("SKILL_MANAGER_SOURCES", ""), "The skill sources: a JSON array of github.com repository URLs and {url, ref, path, readOnly} objects, or comma-separated URLs; ref (branch, tag or commit; empty: the default branch) is what discovery reads and a skill without a ref pins, path the directory scanned, readOnly is reported (SKILL_MANAGER_SOURCES)")
 	f.DurationVar(&o.cacheTTL, "cache-ttl", envDuration(o.envErrs, "cache-ttl", "SKILL_MANAGER_CACHE_TTL", 5*time.Minute), "How long a source's discovered skills are reused (SKILL_MANAGER_CACHE_TTL)")
-	f.StringVar(&o.githubAPIURL, "github-api-url", envOr("SKILL_MANAGER_GITHUB_API_URL", server.DefaultGitHubAPIURL), "GitHub REST API base URL: discovery, pinning and the person's access to a private repository (SKILL_MANAGER_GITHUB_API_URL)")
+	f.StringVar(&o.githubAPIURL, "github-api-url", envOr("SKILL_MANAGER_GITHUB_API_URL", server.DefaultGitHubAPIURL), "GitHub REST API base URL: discovery, pinning and the user's access to a private repository (SKILL_MANAGER_GITHUB_API_URL)")
 	f.StringVar(&o.githubToken, "github-token", envOr("GITHUB_TOKEN", ""), "Deprecated: prefer the GitHub App. Static GitHub token skills are read with; prefer the environment (GITHUB_TOKEN). Mutually exclusive with the GitHub App")
 	f.StringVar(&o.appID, "github-app-id", envOr("SKILL_MANAGER_GITHUB_APP_ID", ""), "ID of the read-only GitHub App skills are read with: installation tokens at the App's rate limit (SKILL_MANAGER_GITHUB_APP_ID)")
 	f.StringVar(&o.appInstall, "github-app-installation-id", envOr("SKILL_MANAGER_GITHUB_APP_INSTALLATION_ID", ""), "Installation ID of that App (SKILL_MANAGER_GITHUB_APP_INSTALLATION_ID)")
 	f.StringVar(&o.appKeyFile, "github-app-private-key-file", envOr("SKILL_MANAGER_GITHUB_APP_PRIVATE_KEY_FILE", ""), "PEM private key file of that App (SKILL_MANAGER_GITHUB_APP_PRIVATE_KEY_FILE)")
-	f.StringVar(&o.oauthClientID, "github-oauth-client-id", envOr("SKILL_MANAGER_GITHUB_OAUTH_CLIENT_ID", ""), "Client ID of skill-manager's GitHub App, of which skill-manager is the OAuth client: it keeps each person's grant and, when a private repository needs one that is missing, asks the person to connect GitHub at its connect URL (<OAuth issuer>/connect/github; register <OAuth issuer>/connect/github/callback as the App's callback URL); GitHub then decides, as the person, whether they can read it. Grants are kept in memory: one replica. Needs --enable-oauth, the authorization server and OAUTH_ENCRYPTION_KEY (SKILL_MANAGER_GITHUB_OAUTH_CLIENT_ID)")
+	f.StringVar(&o.oauthClientID, "github-oauth-client-id", envOr("SKILL_MANAGER_GITHUB_OAUTH_CLIENT_ID", ""), "Client ID of skill-manager's GitHub App, of which skill-manager is the OAuth client: it keeps each user's grant and, when a private repository needs one that is missing, asks the user to connect GitHub at its connect URL (<OAuth issuer>/connect/github; register <OAuth issuer>/connect/github/callback as the App's callback URL); GitHub then decides, as the user, whether they can read it. Grants are kept in memory: one replica. Needs --enable-oauth, the authorization server and OAUTH_ENCRYPTION_KEY (SKILL_MANAGER_GITHUB_OAUTH_CLIENT_ID)")
 	f.StringVar(&o.oauthClientSecretFile, "github-oauth-client-secret-file", envOr("SKILL_MANAGER_GITHUB_OAUTH_CLIENT_SECRET_FILE", ""), "Mounted client secret file of that App (SKILL_MANAGER_GITHUB_OAUTH_CLIENT_SECRET_FILE)")
-	f.DurationVar(&o.grantWait, "github-grant-wait", envDuration(o.envErrs, "github-grant-wait", "SKILL_MANAGER_GITHUB_GRANT_WAIT", server.DefaultGrantWait), "How long a call retried after the person accepted the connect URL waits for their grant before asking again; keep it below the caller's timeout (muster's MCPServer spec.timeout). 0 or less: no wait (SKILL_MANAGER_GITHUB_GRANT_WAIT)")
-	f.StringVar(&o.githubExchangeEndpoint, "github-token-exchange-endpoint", envOr("SKILL_MANAGER_GITHUB_TOKEN_EXCHANGE_ENDPOINT", ""), "RFC 8693 token endpoint (muster's broker) that releases the person's user token of skill-manager's GitHub App when a private repository needs it; GitHub then decides, as the person, whether they can read it. Needs --enable-oauth (SKILL_MANAGER_GITHUB_TOKEN_EXCHANGE_ENDPOINT)")
+	f.DurationVar(&o.grantWait, "github-grant-wait", envDuration(o.envErrs, "github-grant-wait", "SKILL_MANAGER_GITHUB_GRANT_WAIT", server.DefaultGrantWait), "How long a call retried after the user accepted the connect URL waits for their grant before asking again; keep it below the caller's timeout (muster's MCPServer spec.timeout). 0 or less: no wait (SKILL_MANAGER_GITHUB_GRANT_WAIT)")
+	f.StringVar(&o.githubExchangeEndpoint, "github-token-exchange-endpoint", envOr("SKILL_MANAGER_GITHUB_TOKEN_EXCHANGE_ENDPOINT", ""), "RFC 8693 token endpoint (muster's broker) that releases the user's access token of skill-manager's GitHub App when a private repository needs it; GitHub then decides, as the user, whether they can read it. Needs --enable-oauth (SKILL_MANAGER_GITHUB_TOKEN_EXCHANGE_ENDPOINT)")
 	f.StringVar(&o.githubExchangeClient, "github-token-exchange-client-id", envOr("SKILL_MANAGER_GITHUB_TOKEN_EXCHANGE_CLIENT_ID", ""), "Confidential token exchange client ID; empty reads --github-token-exchange-client-id-file (SKILL_MANAGER_GITHUB_TOKEN_EXCHANGE_CLIENT_ID)")
 	f.StringVar(&o.githubExchangeClientFile, "github-token-exchange-client-id-file", envOr("SKILL_MANAGER_GITHUB_TOKEN_EXCHANGE_CLIENT_ID_FILE", ""), "Mounted confidential client ID file, read at startup when --github-token-exchange-client-id is empty (SKILL_MANAGER_GITHUB_TOKEN_EXCHANGE_CLIENT_ID_FILE)")
 	f.StringVar(&o.githubExchangeSecretFile, "github-token-exchange-client-secret-file", envOr("SKILL_MANAGER_GITHUB_TOKEN_EXCHANGE_CLIENT_SECRET_FILE", ""), "Mounted confidential client secret file (SKILL_MANAGER_GITHUB_TOKEN_EXCHANGE_CLIENT_SECRET_FILE)")
-	f.StringVar(&o.githubExchangeAudience, "github-token-exchange-audience", envOr("SKILL_MANAGER_GITHUB_TOKEN_EXCHANGE_AUDIENCE", ""), "RFC 8693 audience that releases the person's grant, also the App named in grant_required answers and listings (SKILL_MANAGER_GITHUB_TOKEN_EXCHANGE_AUDIENCE)")
+	f.StringVar(&o.githubExchangeAudience, "github-token-exchange-audience", envOr("SKILL_MANAGER_GITHUB_TOKEN_EXCHANGE_AUDIENCE", ""), "RFC 8693 audience that releases the user's grant, also the App named in grant_required answers and listings (SKILL_MANAGER_GITHUB_TOKEN_EXCHANGE_AUDIENCE)")
 	f.StringVar(&o.githubExchangeCAFile, "github-token-exchange-ca-file", envOr("SKILL_MANAGER_GITHUB_TOKEN_EXCHANGE_CA_FILE", ""), "Additional CA bundle for token exchange (SKILL_MANAGER_GITHUB_TOKEN_EXCHANGE_CA_FILE)")
 	f.StringVar(&o.ociRegistries, "oci-registries", envOr("SKILL_MANAGER_OCI_REGISTRIES", strings.Join(oci.DefaultHosts, ",")), "Comma-separated OCI registry hosts (host or host:port) an OCI skill or plugin may come from; no other registry, and none by IP address, is asked. Empty: none (SKILL_MANAGER_OCI_REGISTRIES)")
 	f.BoolVar(&o.oauthEnabled, "enable-oauth", envBool(o.envErrs, "enable-oauth", "SKILL_MANAGER_OAUTH_ENABLED", false), "Require an OAuth 2.1 bearer token on the MCP endpoint and the REST API (mcp-oauth, configured by the OAUTH_* variables) (SKILL_MANAGER_OAUTH_ENABLED)")
@@ -343,7 +343,7 @@ func (o *serveOptions) gitHubExchangeConfig() server.GitHubExchangeConfig {
 	return server.GitHubExchangeConfig{TokenEndpoint: o.githubExchangeEndpoint, ClientID: o.githubExchangeClient, ClientIDFile: o.githubExchangeClientFile, ClientSecretFile: o.githubExchangeSecretFile, Audience: o.githubExchangeAudience, CAFile: o.githubExchangeCAFile}
 }
 
-// urlElicitor asks a tool's caller to open skill-manager's connect URL, with
+// urlElicitor asks a tool's user to open skill-manager's connect URL, with
 // requestState sealed by a key mcp-oauth derives from OAUTH_ENCRYPTION_KEY;
 // nil when it is not set.
 func urlElicitor(log *slog.Logger) (*api.URLElicitor, error) {
@@ -358,7 +358,7 @@ func urlElicitor(log *slog.Logger) (*api.URLElicitor, error) {
 }
 
 // validateGitHubOAuthClient checks the options of skill-manager's own OAuth
-// client of its GitHub App: the grants it keeps are keyed by the caller's
+// client of its GitHub App: the grants it keeps are keyed by the user's
 // verified identity.
 func validateGitHubOAuthClient(o *serveOptions) error {
 	if o.oauthClientID == "" {
@@ -377,7 +377,7 @@ func validateGitHubOAuthClient(o *serveOptions) error {
 }
 
 // validateGitHubExchange checks the token exchange options: they need the
-// caller's IdP token, which the OAuth resource server validates.
+// user's IdP token, which the OAuth resource server validates.
 func validateGitHubExchange(o *serveOptions) error {
 	if o.githubExchangeEndpoint == "" {
 		if o.githubExchangeClient != "" || o.githubExchangeClientFile != "" || o.githubExchangeSecretFile != "" || o.githubExchangeAudience != "" || o.githubExchangeCAFile != "" {

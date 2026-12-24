@@ -125,8 +125,8 @@ func fakeGitHub(t *testing.T) (*httptest.Server, *int) {
 			http.NotFound(w, r)
 		}
 	})
-	// A private repository looks like a missing one to an anonymous caller.
-	// The App's token and alice's user token read it; bob's is not a
+	// A private repository looks like a missing one to an anonymous user.
+	// The App's token and alice's user access token read it; bob's is not a
 	// collaborator, carol's org enforces SAML, dave's grant is revoked and
 	// erin's hit the rate limit, frank's and gina's the secondary one.
 	mux.HandleFunc("/repos/giantswarm/private-skills", func(w http.ResponseWriter, r *http.Request) {
@@ -445,7 +445,7 @@ func TestRequireReadableRefusesPrivateRepositories(t *testing.T) {
 
 	require.NoError(t, r.RequireReadable(ctx, "https://github.com/giantswarm/agent-skills"), "a public repository is everyone's")
 	err := r.RequireReadable(ctx, private)
-	require.ErrorIs(t, err, ErrNotReadable, "a private repository is checked as the person, with RequireReadableAs")
+	require.ErrorIs(t, err, ErrNotReadable, "a private repository is checked as the user, with RequireReadableAs")
 	assert.Contains(t, err.Error(), private)
 
 	before := *hits
@@ -453,7 +453,7 @@ func TestRequireReadableRefusesPrivateRepositories(t *testing.T) {
 	assert.Equal(t, before, *hits, "answers are cached")
 }
 
-// GitHub decides, as the person, whether they can read a private
+// GitHub decides, as the user, whether they can read a private
 // repository: 200 is readable, 404 and 403 are not, 401 is a grant GitHub no
 // longer accepts, and a rate limit is GitHub's failure, not a refusal.
 func TestRequireReadableAsAsksGitHubAsThePerson(t *testing.T) {
@@ -462,7 +462,7 @@ func TestRequireReadableAsAsksGitHubAsThePerson(t *testing.T) {
 	ctx := t.Context()
 	private := "https://github.com/giantswarm/private-skills"
 
-	require.NoError(t, r.RequireReadableAs(ctx, private, "ghu-alice"), "200 as the person: readable")
+	require.NoError(t, r.RequireReadableAs(ctx, private, "ghu-alice"), "200 as the user: readable")
 	for _, token := range []string{"ghu-bob", "ghu-carol"} {
 		err := r.RequireReadableAs(ctx, private, token)
 		require.ErrorIs(t, err, ErrNotReadable, token)
@@ -470,7 +470,7 @@ func TestRequireReadableAsAsksGitHubAsThePerson(t *testing.T) {
 		assert.NotContains(t, err.Error(), token, "the token never reaches a message")
 	}
 	require.ErrorIs(t, r.RequireReadableAs(ctx, private, ""), ErrNotReadable, "no grant, no access")
-	require.ErrorIs(t, r.RequireReadableAs(ctx, private, "ghu-dave"), ErrUserTokenRefused)
+	require.ErrorIs(t, r.RequireReadableAs(ctx, private, "ghu-dave"), ErrUserAccessTokenRefused)
 	for _, token := range []string{"ghu-erin", "ghu-frank", "ghu-gina"} {
 		err := r.RequireReadableAs(ctx, private, token)
 		require.ErrorIs(t, err, ErrUpstream, "%s: a rate limit is not a refusal", token)
@@ -482,13 +482,13 @@ func TestRequireReadableAsAsksGitHubAsThePerson(t *testing.T) {
 	assert.Equal(t, before, *hits, "a refusal is cached per token")
 	require.NoError(t, r.RequireReadableAs(ctx, private, "ghu-alice"))
 	assert.Equal(t, before+1, *hits, "access is asked each call, so a revoked grant shows on the next one")
-	require.ErrorIs(t, r.RequireReadableAs(ctx, private, "ghu-dave"), ErrUserTokenRefused)
+	require.ErrorIs(t, r.RequireReadableAs(ctx, private, "ghu-dave"), ErrUserAccessTokenRefused)
 	assert.Equal(t, before+2, *hits, "a refused token is asked again")
 	require.ErrorIs(t, r.RequireReadableAs(ctx, private, "ghu-frank"), ErrUpstream)
 	assert.Equal(t, before+3, *hits, "a rate limit is asked again")
 }
 
-// A public repository is readable without asking GitHub as the person.
+// A public repository is readable without asking GitHub as the user.
 func TestRequireReadableAsNeverSendsTheUserTokenForAPublicRepository(t *testing.T) {
 	ts, _ := fakeGitHub(t)
 	r := NewResolver(ts.URL, StaticToken("secret"), nil, nil)

@@ -19,7 +19,7 @@ import (
 
 const connectURL = "https://skill-manager.example/connect/github?link=sealed"
 
-// sealer seals requestState for one person and request, in the clear.
+// sealer seals requestState for one user and request, in the clear.
 type sealer struct{}
 
 type sealed struct {
@@ -50,13 +50,13 @@ type connectGrant struct {
 }
 
 func (g *connectGrant) grant() catalog.GitHubGrant {
-	return catalog.GitHubGrant{App: "skills-app", Token: func(ctx context.Context) (catalog.UserToken, error) {
+	return catalog.GitHubGrant{App: "skills-app", Token: func(ctx context.Context) (catalog.UserAccessToken, error) {
 		g.calls++
 		g.accepted = catalog.ConnectAccepted(ctx)
 		if !g.saved {
-			return catalog.UserToken{}, &catalog.ErrGrantRequired{App: "skills-app", Reason: "connect GitHub", ConnectURL: connectURL}
+			return catalog.UserAccessToken{}, &catalog.ErrGrantRequired{App: "skills-app", Reason: "connect GitHub", ConnectURL: connectURL}
 		}
-		return catalog.UserToken{Value: "ghu-alice"}, nil
+		return catalog.UserAccessToken{Value: "ghu-alice"}, nil
 	}}
 }
 

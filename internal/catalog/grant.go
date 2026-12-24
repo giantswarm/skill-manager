@@ -9,9 +9,9 @@ import (
 	"github.com/giantswarm/skill-manager/internal/skills"
 )
 
-// ErrGrantRequired is a call that needs the person's GitHub view of a private
+// ErrGrantRequired is a call that needs the user's GitHub view of a private
 // repository while they have not granted the GitHub App. With ConnectURL the
-// person connects GitHub to skill-manager there, and the MCP answer is a URL
+// user connects GitHub to skill-manager there, and the MCP answer is a URL
 // elicitation; without it the grant is muster's, and the answer names App so
 // muster turns it into the App's sign-in.
 type ErrGrantRequired struct {
@@ -19,34 +19,34 @@ type ErrGrantRequired struct {
 	App string
 	// Reason says what the grant is for.
 	Reason string
-	// ConnectURL is skill-manager's own connect link for the caller, bound to
+	// ConnectURL is skill-manager's own connect link for the user, bound to
 	// them: only an MCP URL elicitation may carry it, never a tool result.
 	ConnectURL string
 }
 
 func (e *ErrGrantRequired) Error() string { return e.Reason }
 
-// GitHubGrant is the person's grant of skill-manager's GitHub App, fetched
+// GitHubGrant is the user's grant of skill-manager's GitHub App, fetched
 // for one call only when a private repository needs it.
 type GitHubGrant struct {
 	// App is the App's name in grant_required answers and listings: the
 	// token exchange audience.
 	App string
-	// Token is the person's user token of the App; a missing grant is
+	// Token is the user's access token of the App; a missing grant is
 	// *ErrGrantRequired.
-	Token func(context.Context) (UserToken, error)
+	Token func(context.Context) (UserAccessToken, error)
 }
 
-// UserToken is the person's user token of the GitHub App.
-type UserToken struct {
+// UserAccessToken is the user's access token of the GitHub App.
+type UserAccessToken struct {
 	Value string
 	// Refused is the error a call fails with when GitHub refuses Value; nil
 	// asks for the grant again in muster.
 	Refused func(context.Context) error
 }
 
-// WithGitHubGrant lets GitHub decide, as the person, about a private
-// repository: their user token is fetched and GitHub asked whether it can
+// WithGitHubGrant lets GitHub decide, as the user, about a private
+// repository: their access token is fetched and GitHub asked whether it can
 // read the repository.
 func (s *Service) WithGitHubGrant(grant GitHubGrant) *Service {
 	s.gitHubGrant = &grant
@@ -59,7 +59,7 @@ type GrantHint struct {
 	App string `json:"app"`
 }
 
-// Withheld is what a listing left out: private repositories the caller cannot
+// Withheld is what a listing left out: private repositories the user cannot
 // read, or cannot read yet, counted without their URLs.
 type Withheld struct {
 	// Partial is set when anything was withheld.
@@ -79,7 +79,7 @@ const (
 )
 
 // withhold counts one repository left out; grant is the App whose missing
-// grant left it out, nil when the person cannot read it anyway.
+// grant left it out, nil when the user cannot read it anyway.
 func (w *Withheld) withhold(grant *ErrGrantRequired) {
 	w.Partial = true
 	w.Withheld++
@@ -92,12 +92,12 @@ func (w *Withheld) withhold(grant *ErrGrantRequired) {
 	}
 }
 
-// lazyGrant fetches the person's user token at most once per call, and only
+// lazyGrant fetches the user's access token at most once per call, and only
 // when a private repository asks for it.
 type lazyGrant struct {
-	fetch func(context.Context) (UserToken, error)
+	fetch func(context.Context) (UserAccessToken, error)
 	once  sync.Once
-	token UserToken
+	token UserAccessToken
 	err   error
 }
 
@@ -108,14 +108,14 @@ func (s *Service) lazyGrant() *lazyGrant {
 	return &lazyGrant{fetch: s.gitHubGrant.Token}
 }
 
-func (l *lazyGrant) get(ctx context.Context) (UserToken, error) {
+func (l *lazyGrant) get(ctx context.Context) (UserAccessToken, error) {
 	l.once.Do(func() { l.token, l.err = l.fetch(ctx) })
 	return l.token, l.err
 }
 
-// requireReadable decides whether the caller may read repoURL. A public
+// requireReadable decides whether the user may read repoURL. A public
 // repository is readable without asking anyone; for a private one, with a
-// grant configured, GitHub decides as the person: their user token is
+// grant configured, GitHub decides as the user: their access token is
 // fetched (grant) and GitHub asked whether it reads the repository.
 func (s *Service) requireReadable(ctx context.Context, repoURL string, grant *lazyGrant) error {
 	err := s.pinner.RequireReadable(ctx, repoURL)
@@ -127,7 +127,7 @@ func (s *Service) requireReadable(ctx context.Context, repoURL string, grant *la
 		return err
 	}
 	err = s.pinner.RequireReadableAs(ctx, repoURL, token.Value)
-	if errors.Is(err, skills.ErrUserTokenRefused) {
+	if errors.Is(err, skills.ErrUserAccessTokenRefused) {
 		if token.Refused != nil {
 			return token.Refused(ctx)
 		}
@@ -139,7 +139,7 @@ func (s *Service) requireReadable(ctx context.Context, repoURL string, grant *la
 
 type connectAcceptedKey struct{}
 
-// ContextWithConnectAccepted marks a call retried after the person agreed to
+// ContextWithConnectAccepted marks a call retried after the user agreed to
 // open the connect URL it was answered with: a missing grant is waited for
 // before the call asks again.
 func ContextWithConnectAccepted(ctx context.Context) context.Context {

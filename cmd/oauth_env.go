@@ -109,7 +109,7 @@ func loadOAuthSettings(o *serveOptions, log *slog.Logger) (oauthconfig.Settings,
 	if err != nil {
 		return oauthconfig.Settings{}, err
 	}
-	// GitHub issues no ID token, and every caller is named by one.
+	// GitHub issues no ID token, and every user is named by one.
 	if settings.GitHub != nil {
 		return oauthconfig.Settings{}, errors.New("OAUTH_PROVIDER=github is not supported: use dex or google, which issue OpenID Connect ID tokens")
 	}

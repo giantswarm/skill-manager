@@ -26,14 +26,14 @@ const githubRegistration = "github"
 // resourceName names this server on the connect pages.
 const resourceName = "skill-manager"
 
-// DefaultGrantWait bounds how long a call retried after the person accepted
+// DefaultGrantWait bounds how long a call retried after the user accepted
 // the connect URL's elicitation waits for the grant. It stays below muster's
 // default backend call timeout (30s), so the call returns before muster gives
 // up on it.
 const DefaultGrantWait = 20 * time.Second
 
 // GitHubGrantsConfig makes skill-manager the OAuth client of its GitHub App:
-// it keeps each person's grant and asks for a missing one with its own
+// it keeps each user's grant and asks for a missing one with its own
 // connect URL.
 type GitHubGrantsConfig struct {
 	// ClientID is the GitHub App's client ID.
@@ -45,11 +45,11 @@ type GitHubGrantsConfig struct {
 	// Fallback is muster's grant of the App, asked when skill-manager holds
 	// none, so nobody signs in again on upgrade. Optional.
 	Fallback *catalog.GitHubGrant
-	// Wait bounds how long a call retried after the person accepted the
+	// Wait bounds how long a call retried after the user accepted the
 	// connect URL's elicitation waits for the grant; DefaultGrantWait when
 	// zero, no wait when negative. Keep it below the caller's timeout.
 	Wait time.Duration
-	// Logger records failures the caller is not shown; nil discards them.
+	// Logger records failures the user is not shown; nil discards them.
 	Logger *slog.Logger
 }
 
@@ -60,7 +60,7 @@ func (c GitHubGrantsConfig) validate() error {
 	return nil
 }
 
-// GitHubGrants are the people's grants of skill-manager's GitHub App, held by
+// GitHubGrants are the users' grants of skill-manager's GitHub App, held by
 // skill-manager as its OAuth client. Grant can be handed to the catalog
 // before the server is built; New binds it to the server's OAuth runtime.
 type GitHubGrants struct {
@@ -70,11 +70,11 @@ type GitHubGrants struct {
 	runtime atomic.Pointer[grantRuntime]
 }
 
-// grantRuntime is what the grants need of the OAuth runtime: who the caller
+// grantRuntime is what the grants need of the OAuth runtime: who the user
 // is, their stored grant, and the answer to GitHub refusing one of their
 // tokens.
 type grantRuntime struct {
-	caller interface {
+	keys interface {
 		UserGrantKey(context.Context, string) (thirdparty.GrantKey, error)
 	}
 	grants interface {
@@ -98,7 +98,7 @@ func NewGitHubGrants(config GitHubGrantsConfig) (*GitHubGrants, error) {
 	return &GitHubGrants{config: config, log: log}, nil
 }
 
-// Grant is the caller's grant as the catalog asks for it.
+// Grant is the user's grant as the catalog asks for it.
 func (g *GitHubGrants) Grant() catalog.GitHubGrant {
 	return catalog.GitHubGrant{App: g.config.App, Token: g.token}
 }
@@ -121,26 +121,26 @@ func (g *GitHubGrants) bind(o *oauthRuntime, mux *http.ServeMux) error {
 	if err != nil {
 		return fmt.Errorf("skill-manager's GitHub grants: %w", err)
 	}
-	g.runtime.Store(&grantRuntime{caller: o.runtime, grants: grants})
+	g.runtime.Store(&grantRuntime{keys: o.runtime, grants: grants})
 	return nil
 }
 
-// token is the caller's user token: skill-manager's own grant, then muster's
+// token is the user's access token: skill-manager's own grant, then muster's
 // during the overlap, else a connect URL to ask with. A call retried after
-// the person accepted the connect URL's elicitation reads only the own grant,
+// the user accepted the connect URL's elicitation reads only the own grant,
 // waiting for it, since muster's token is the one that was refused or missing.
-// An agent acting for the person is refused before any lookup.
-func (g *GitHubGrants) token(ctx context.Context) (catalog.UserToken, error) {
+// An agent acting for the user is refused before any lookup.
+func (g *GitHubGrants) token(ctx context.Context) (catalog.UserAccessToken, error) {
 	runtime := g.runtime.Load()
 	if runtime == nil {
-		return catalog.UserToken{}, errors.New("GitHub authorization is unavailable")
+		return catalog.UserAccessToken{}, errors.New("GitHub authorization is unavailable")
 	}
-	key, err := runtime.caller.UserGrantKey(ctx, githubRegistration)
+	key, err := runtime.keys.UserGrantKey(ctx, githubRegistration)
 	if errors.Is(err, thirdparty.ErrDelegatedCaller) {
-		return catalog.UserToken{}, fmt.Errorf("%w: a private skill repository is read with your own GitHub grant, which an agent acting for you does not receive", catalog.ErrForbidden)
+		return catalog.UserAccessToken{}, fmt.Errorf("%w: a private skill repository is read with your own GitHub grant, which an agent acting for you does not receive", catalog.ErrForbidden)
 	}
 	if err != nil {
-		return catalog.UserToken{}, fmt.Errorf("%w: a private skill repository needs your verified platform identity to use your GitHub authorization", catalog.ErrForbidden)
+		return catalog.UserAccessToken{}, fmt.Errorf("%w: a private skill repository needs your verified platform identity to use your GitHub authorization", catalog.ErrForbidden)
 	}
 
 	accepted := catalog.ConnectAccepted(ctx)
@@ -153,7 +153,7 @@ func (g *GitHubGrants) token(ctx context.Context) (catalog.UserToken, error) {
 	token, connectURL, err := g.own(ctx, runtime, key)
 	switch {
 	case err != nil:
-		return catalog.UserToken{}, err
+		return catalog.UserAccessToken{}, err
 	case token.Value != "":
 		return token, nil
 	}
@@ -174,27 +174,27 @@ func (g *GitHubGrants) token(ctx context.Context) (catalog.UserToken, error) {
 		}
 		connectURL = next
 	}
-	return catalog.UserToken{}, g.ask(connectURL)
+	return catalog.UserAccessToken{}, g.ask(connectURL)
 }
 
-// own is the caller's stored grant as a user token, or the connect URL to ask
+// own is the user's stored grant as a user access token, or the connect URL to ask
 // with when there is none.
-func (g *GitHubGrants) own(ctx context.Context, runtime *grantRuntime, key thirdparty.GrantKey) (catalog.UserToken, string, error) {
+func (g *GitHubGrants) own(ctx context.Context, runtime *grantRuntime, key thirdparty.GrantKey) (catalog.UserAccessToken, string, error) {
 	token, err := runtime.grants.Token(ctx, key)
 	if err == nil {
-		return catalog.UserToken{Value: token.AccessToken, Refused: g.rejected(runtime, key, token.AccessToken)}, "", nil
+		return catalog.UserAccessToken{Value: token.AccessToken, Refused: g.rejected(runtime, key, token.AccessToken)}, "", nil
 	}
 	if required, missing := errors.AsType[*thirdparty.AuthorizationRequiredError](err); missing {
-		return catalog.UserToken{}, required.ConnectURL, nil
+		return catalog.UserAccessToken{}, required.ConnectURL, nil
 	}
 	g.log.WarnContext(ctx, "reading the GitHub grant failed", slog.Any("error", err))
-	return catalog.UserToken{}, "", errors.New("GitHub authorization is unavailable")
+	return catalog.UserAccessToken{}, "", errors.New("GitHub authorization is unavailable")
 }
 
 // rejected is the answer to GitHub refusing accessToken (401, RFC 6750
 // section 3.1 invalid_token), the stored grant's or muster's: the stored grant
 // is dropped while it still holds that token, so a call retried after the
-// person accepted the new connect URL waits for the new grant instead of
+// user accepted the new connect URL waits for the new grant instead of
 // reading the refused one again, and a grant saved since is kept.
 func (g *GitHubGrants) rejected(runtime *grantRuntime, key thirdparty.GrantKey, accessToken string) func(context.Context) error {
 	return func(ctx context.Context) error {
@@ -221,7 +221,7 @@ func (g *GitHubGrants) wait(ctx context.Context, saved <-chan struct{}) bool {
 	return false
 }
 
-// ask is the refusal that asks the person to connect GitHub at connectURL.
+// ask is the refusal that asks the user to connect GitHub at connectURL.
 func (g *GitHubGrants) ask(connectURL string) error {
 	return &catalog.ErrGrantRequired{
 		App:        g.config.App,

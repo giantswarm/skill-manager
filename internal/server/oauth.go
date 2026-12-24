@@ -19,7 +19,7 @@ import (
 // in front of the MCP endpoint and the REST API. The OpenID Provider people
 // sign in with is the authority: on the Agent Platform, muster forwards the
 // session's ID token byte-identical (MCPServer auth.forwardToken), and
-// agent-manager and the portal forward the person's ID token; it is
+// agent-manager and the portal forward the user's ID token; it is
 // validated against the provider's JWKS as a trusted issuer
 // (OAUTH_TRUSTED_ISSUERS). The validated user then travels with the request
 // (handler.UserInfoFromContext, handler.ProviderIDTokenFromContext).
