@@ -13,7 +13,7 @@ import (
 	"github.com/giantswarm/skill-manager/internal/catalog"
 )
 
-// URLElicitor asks a tool's caller to open skill-manager's GitHub connect URL.
+// URLElicitor asks a tool's user to open skill-manager's GitHub connect URL.
 type URLElicitor = urlelicitationmcpgo.Elicitor[*providers.UserInfo]
 
 const connectInputKey = "github-connect"

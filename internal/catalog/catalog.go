@@ -1,8 +1,8 @@
 // Package catalog is skill-manager's service: the configured skill sources,
 // the skills they hold, and the pins agents mount them by. The MCP tools and
-// the REST API are two views of it; both act for the caller. GitHub decides
-// whether a private repository is theirs to read, as the person, with their
-// user token of skill-manager's GitHub App (GitHubGrant).
+// the REST API are two views of it; both act for the user. GitHub decides
+// whether a private repository is theirs to read, as the user, with their
+// user access token of skill-manager's GitHub App (GitHubGrant).
 package catalog
 
 import (
@@ -50,7 +50,7 @@ type Pinner interface {
 	GitHead(ctx context.Context, repoURL, ref string) (string, error)
 	OCIDigest(ctx context.Context, ref string) (string, error)
 	RequireReadable(ctx context.Context, repoURL string) error
-	RequireReadableAs(ctx context.Context, repoURL, userToken string) error
+	RequireReadableAs(ctx context.Context, repoURL, userAccessToken string) error
 	ClaudeFormatPlugin(ctx context.Context, repoURL, commit, path string) (bool, error)
 	PathExists(ctx context.Context, repoURL, commit, path string) (bool, error)
 	CommitExists(ctx context.Context, repoURL, commit string) error
@@ -60,7 +60,7 @@ type Pinner interface {
 type Service struct {
 	skills Lister
 	pinner Pinner
-	// gitHubGrant fetches the person's grant for a private repository (nil:
+	// gitHubGrant fetches the user's grant for a private repository (nil:
 	// private repositories are refused).
 	gitHubGrant *GitHubGrant
 }
@@ -76,14 +76,14 @@ type Source struct {
 	Path     string `json:"path,omitempty"`
 	ReadOnly bool   `json:"readOnly,omitempty"`
 	Commit   string `json:"commit,omitempty"`
-	// Error says why the source could not be read, or why the caller may
+	// Error says why the source could not be read, or why the user may
 	// not see its commit.
 	Error string `json:"error,omitempty"`
 }
 
 // Sources lists the configured sources, each with the commit its ref
 // resolves to now (cached for the cache TTL), without reading their skills.
-// A private source is listed only to a caller who can read it; the others
+// A private source is listed only to a user who can read it; the others
 // are counted in Withheld, without their URLs. A source whose head cannot be
 // read is listed with its error. Listing never asks for a GitHub grant:
 // without one, Withheld names the App that would show them.
@@ -131,7 +131,7 @@ type withheldEntry struct {
 }
 
 // withheldFor is a private repository a listing leaves out because err kept
-// it from confirming the caller may read it; a missing grant is named, any
+// it from confirming the user may read it; a missing grant is named, any
 // other cause (a refusal, an unavailable check) is not, so the listing never
 // tells which private repositories exist.
 func withheldFor(err error) *withheldEntry {
@@ -141,7 +141,7 @@ func withheldFor(err error) *withheldEntry {
 	return &withheldEntry{}
 }
 
-// Listing is List's answer: the repositories the caller may see and what was
+// Listing is List's answer: the repositories the user may see and what was
 // withheld.
 type Listing struct {
 	skills.Result
@@ -150,9 +150,9 @@ type Listing struct {
 
 // List discovers the skills of every configured source, or of source alone
 // (any github.com repository URL; a configured one keeps its ref and path). A
-// private repository is listed only to a caller who can read it. A configured
-// one the caller cannot read is counted in Withheld, without its URL. For a
-// source the caller named, the result gives its URL and why its skills are
+// private repository is listed only to a user who can read it. A configured
+// one the user cannot read is counted in Withheld, without its URL. For a
+// source the user named, the result gives its URL and why its skills are
 // withheld. Listing never asks for a GitHub grant.
 func (s *Service) List(ctx context.Context, source string, refresh bool) (*Listing, error) {
 	res, err := s.skills.List(ctx, source, "", refresh)
@@ -172,9 +172,9 @@ func (s *Service) List(ctx context.Context, source string, refresh bool) (*Listi
 	return out, nil
 }
 
-// visible is repo as the caller may see it. A private repository, and one
+// visible is repo as the user may see it. A private repository, and one
 // whose read failed (its visibility may be unknown), is checked against the
-// caller; refused, only its URL and why are left. For a repository the caller
+// user; refused, only its URL and why are left. For a repository the user
 // named, not a configured one, a missing and an unreadable repository get
 // the same answer: the listing does not tell which private repositories
 // exist.
@@ -259,10 +259,10 @@ func (e *ItemError) Error() string { return fmt.Sprintf("%s[%d]: %v", e.List, e.
 // ErrUpstream).
 func (e *ItemError) Unwrap() error { return e.Err }
 
-// Resolve pins every item for the caller: a git item to the commit of its
+// Resolve pins every item for the user: a git item to the commit of its
 // ref (none given: the ref of the configured source holding its path, else
 // the default branch; a commit given stays), an OCI item to its digest. The
-// person must be able to read every git repository (requireReadable: GitHub
+// user must be able to read every git repository (requireReadable: GitHub
 // decides about a private one), and
 // every path must exist at its commit. The first refused item fails the
 // whole request.

@@ -20,12 +20,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/net/dns/dnsmessage"
-
-	"github.com/giantswarm/skill-manager/internal/identity"
 )
 
 // privateIdP is an OIDC issuer the production chain reaches as it reaches
@@ -238,7 +237,7 @@ func (p *privateIdP) config(t *testing.T, jwksHosts ...string) OAuthConfig {
 }
 
 // callThroughChain sends one REST request with bearer through the production
-// newOAuth and protect chain and returns the status and the caller seen.
+// newOAuth and protect chain and returns the status and the user's email.
 func callThroughChain(t *testing.T, cfg OAuthConfig, bearer string) (int, string) {
 	t.Helper()
 	o, err := newOAuth(cfg, "/mcp", quiet())
@@ -248,10 +247,10 @@ func callThroughChain(t *testing.T, cfg OAuthConfig, bearer string) (int, string
 		defer cancel()
 		o.shutdown(ctx)
 	})
-	var caller string
+	var email string
 	h := o.protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if id, ok := identity.FromContext(r.Context()); ok {
-			caller = id.String()
+		if user, ok := handler.UserInfoFromContext(r.Context()); ok {
+			email = user.Email
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -261,7 +260,7 @@ func callThroughChain(t *testing.T, cfg OAuthConfig, bearer string) (int, string
 	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	return rec.Code, caller
+	return rec.Code, email
 }
 
 // TestForwardedTokenThroughTheProductionChain validates a forwarded id_token
@@ -270,9 +269,9 @@ func callThroughChain(t *testing.T, cfg OAuthConfig, bearer string) (int, string
 func TestForwardedTokenThroughTheProductionChain(t *testing.T) {
 	idp := newPrivateIdP(t, "")
 
-	code, caller := callThroughChain(t, idp.config(t), idp.idToken(t, []string{"agent-platform"}))
+	code, email := callThroughChain(t, idp.config(t), idp.idToken(t, []string{"agent-platform"}))
 	require.Equal(t, http.StatusNoContent, code)
-	require.Equal(t, "admin@lab.local", caller)
+	require.Equal(t, "admin@lab.local", email)
 
 	code, _ = callThroughChain(t, idp.config(t), idp.idToken(t, []string{"someone-else"}))
 	require.Equal(t, http.StatusUnauthorized, code, "an untrusted audience is refused")
@@ -291,7 +290,7 @@ func TestJWKSOnAnotherPrivateHost(t *testing.T) {
 	code, _ := callThroughChain(t, idp.config(t), token)
 	require.Equal(t, http.StatusUnauthorized, code, "an unlisted private JWKS host is refused")
 
-	code, caller := callThroughChain(t, idp.config(t, privateKeysHost), token)
+	code, email := callThroughChain(t, idp.config(t, privateKeysHost), token)
 	require.Equal(t, http.StatusNoContent, code)
-	require.Equal(t, "admin@lab.local", caller)
+	require.Equal(t, "admin@lab.local", email)
 }

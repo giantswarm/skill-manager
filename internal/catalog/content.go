@@ -41,7 +41,7 @@ func (s *Service) SkillFile(ctx context.Context, repoURL, commit, dir, file stri
 
 // allowContent refuses a content read the catalogue does not list: not at a
 // full commit, outside every configured source, or from a private repository
-// the caller cannot read. It returns the commit in lower case and dir cleaned.
+// the user cannot read. It returns the commit in lower case and dir cleaned.
 func (s *Service) allowContent(ctx context.Context, repoURL, commit, dir string) (string, string, error) {
 	if !skills.CommitPattern.MatchString(commit) {
 		return "", "", fmt.Errorf("%w: commit %q must be a full commit id", ErrInvalid, commit)

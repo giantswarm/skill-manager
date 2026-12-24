@@ -8,16 +8,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 
+	"github.com/giantswarm/mcp-oauth/handler"
 	brandmcpgo "github.com/giantswarm/mcp-toolkit/brand/mcpgo"
 	tooldescmcpgo "github.com/giantswarm/mcp-toolkit/tooldesc/mcpgo"
+	"github.com/giantswarm/mcp-toolkit/toolpolicy"
+	policymcpgo "github.com/giantswarm/mcp-toolkit/toolpolicy/mcpgo"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpotel "github.com/mark3labs/mcp-go/otel"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/propagation"
-	"go.opentelemetry.io/otel/trace"
 
 	"github.com/giantswarm/skill-manager/internal/catalog"
 )
@@ -39,13 +41,12 @@ type SourcesResult struct {
 	catalog.Withheld
 }
 
-// genAIToolName labels the mcp.tools/call server span with the called tool
-// under the GenAI semantic-convention key.
-func genAIToolName(next mcpserver.ToolHandlerFunc) mcpserver.ToolHandlerFunc {
-	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		trace.SpanFromContext(ctx).SetAttributes(attribute.String("gen_ai.tool.name", req.Params.Name))
-		return next(ctx, req)
-	}
+// toolPolicy records mcp.server.operation.duration per tool and an audit
+// record of each call: the tool, its outcome and the validated user's
+// issuer, subject and actor, never arguments or an email. No deadline is set:
+// a retried call waits for the user's grant.
+func toolPolicy() mcpserver.ServerOption {
+	return policymcpgo.New(toolpolicy.Options{Timeout: -1, Logger: slog.Default(), User: handler.UserLogValuer})
 }
 
 // readOnly annotates a tool that changes nothing; mcp-go defaults every tool
@@ -96,13 +97,12 @@ var itemSchema = map[string]any{
 	},
 }
 
-// NewMCPServer builds the MCP server with its tracing and metrics middleware.
-// With elicitor, a call that needs the person to connect GitHub to
+// NewMCPServer builds the MCP server with its tool policy and tracing.
+// With elicitor, a call that needs the user to connect GitHub to
 // skill-manager is answered with a URL elicitation of the connect URL.
 func NewMCPServer(svc *catalog.Service, version string, elicitor *URLElicitor) *mcpserver.MCPServer {
 	s := mcpserver.NewMCPServer("skill-manager", version,
-		mcpserver.WithToolHandlerMiddleware(genAIToolName),
-		mcpserver.WithToolHandlerMiddleware(toolDuration(otel.Meter(tracerName))),
+		toolPolicy(),
 		mcpserver.WithToolHandlerMiddleware(connectGitHub(elicitor)),
 		// The HTTP server span already joined the inbound traceparent, so the
 		// MCP spans nest under it instead of extracting it a second time.
@@ -159,7 +159,7 @@ func NewMCPServer(svc *catalog.Service, version string, elicitor *URLElicitor) *
 
 	s.AddTool(mcp.NewTool(ToolGetSkill,
 		tooldescmcpgo.Describe("Read one skill of the catalogue at a commit: its SKILL.md and its files.",
-			"Returns name, description, tags, instructions (the body below the frontmatter) and files (path, size, sha; SKILL.md first, at most 200, filesTruncated past that). A file below a nested SKILL.md belongs to that skill. Only a full commit id, only below a configured source, and a private repository only for a caller who can read it."),
+			"Returns name, description, tags, instructions (the body below the frontmatter) and files (path, size, sha; SKILL.md first, at most 200, filesTruncated past that). A file below a nested SKILL.md belongs to that skill. Only a full commit id, only below a configured source, and a private repository only for a user who can read it."),
 		readOnly(),
 		mcp.WithString("url", mcp.Required(), mcp.Description("https://github.com/<owner>/<repo>, a configured source")),
 		mcp.WithString("commit", mcp.Required(), mcp.Description("Full commit id, as list_skills reports it")),

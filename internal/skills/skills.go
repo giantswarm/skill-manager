@@ -58,7 +58,7 @@ type Repository struct {
 	// Plugins are the plugin directories found in the same read.
 	Plugins []Plugin `json:"plugins"`
 	// Private is true for a repository only its collaborators can read:
-	// list_skills shows it only to a caller who can read it.
+	// list_skills shows it only to a user who can read it.
 	Private bool `json:"private,omitempty"`
 	// Truncated is true when GitHub capped the tree, the repository holds
 	// more than maxSkillFiles SKILL.md files, or a SKILL.md read failed: some
@@ -105,8 +105,8 @@ type Discoverer struct {
 	gh  *github
 	log *slog.Logger
 
-	// cache holds the listings of repositories a caller names; own those of
-	// the configured sources, which no caller can evict.
+	// cache holds the listings of repositories a user names; own those of
+	// the configured sources, which no user can evict.
 	cache *lru.Cache[string, cacheEntry]
 	own   *lru.Cache[string, cacheEntry]
 	heads *lru.Cache[string, headEntry]
@@ -162,7 +162,7 @@ func New(cfg Config, log *slog.Logger) *Discoverer {
 }
 
 // cacheFor is the cache of src's listing: the configured sources' own, or
-// the one of the repositories callers name.
+// the one of the repositories users name.
 func (d *Discoverer) cacheFor(src Source) *lru.Cache[string, cacheEntry] {
 	key := cacheKey(src)
 	for _, c := range d.cfg.Repositories {
@@ -358,7 +358,7 @@ const (
 )
 
 // maxSkillFiles bounds the SKILL.md files one read fetches: each is a GitHub
-// request at the App's rate limit, and a caller may name any repository. A
+// request at the App's rate limit, and a user may name any repository. A
 // variable for the tests.
 var maxSkillFiles = 500
 

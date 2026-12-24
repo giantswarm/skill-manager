@@ -15,7 +15,7 @@ Generated from the registered tools (`make tools-doc`); through muster every too
 ```text
 Read one skill of the catalogue at a commit: its SKILL.md and its files.
 
-Returns name, description, tags, instructions (the body below the frontmatter) and files (path, size, sha; SKILL.md first, at most 200, filesTruncated past that). A file below a nested SKILL.md belongs to that skill. Only a full commit id, only below a configured source, and a private repository only for a caller who can read it.
+Returns name, description, tags, instructions (the body below the frontmatter) and files (path, size, sha; SKILL.md first, at most 200, filesTruncated past that). A file below a nested SKILL.md belongs to that skill. Only a full commit id, only below a configured source, and a private repository only for a user who can read it.
 ```
 
 ```json

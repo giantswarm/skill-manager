@@ -100,7 +100,7 @@ func canonicalOrRaw(url string) string {
 // character, space, ~ ^ : ? * [ or \, no "@{", not "@", not ending in "/",
 // "." or ".lock"). A ref goes into a GitHub API path, which GitHub resolves
 // dot segments in: "../../<other repository>" would ask about a repository
-// the caller's readability was never checked for. "" (the default branch) is
+// the user's readability was never checked for. "" (the default branch) is
 // valid.
 func CheckRef(ref string) error {
 	if ref == "" {

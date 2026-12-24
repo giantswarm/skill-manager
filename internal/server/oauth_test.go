@@ -24,13 +24,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/giantswarm/mcp-oauth/oauthconfig"
-	oauthserver "github.com/giantswarm/mcp-oauth/server"
+	"github.com/giantswarm/mcp-oauth/providers"
 
 	"github.com/giantswarm/skill-manager/internal/api"
 	"github.com/giantswarm/skill-manager/internal/catalog"
 	"github.com/giantswarm/skill-manager/internal/catalog/catalogtest"
-	"github.com/giantswarm/skill-manager/internal/identity"
 )
 
 // fakeIdP is a minimal OIDC issuer on https://localhost: a discovery
@@ -140,7 +140,7 @@ func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)
 
 // TestForwardedIDTokenBecomesTheCaller is the platform path: muster (or the
 // portal through the gateway) forwards the provider's ID token; once
-// mcp-oauth has validated it, the request carries the caller and the token.
+// mcp-oauth has validated it, the request carries the user and the token.
 // It holds both for the deprecated trusted audiences and for a trusted
 // issuer marked as the OpenID Provider, which the chart renders.
 func TestForwardedIDTokenBecomesTheCaller(t *testing.T) {
@@ -156,13 +156,12 @@ func TestForwardedIDTokenBecomesTheCaller(t *testing.T) {
 			t.Cleanup(func() { o.shutdown(context.WithoutCancel(t.Context())) })
 
 			var seen struct {
-				id    *identity.Identity
+				user  *providers.UserInfo
 				token string
-				ok    bool
 			}
 			next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				seen.id, seen.ok = identity.FromContext(r.Context())
-				seen.token, _ = identity.TokenFromContext(r.Context())
+				seen.user, _ = handler.UserInfoFromContext(r.Context())
+				seen.token, _ = handler.ProviderIDTokenFromContext(r.Context())
 				w.WriteHeader(http.StatusNoContent)
 			})
 			call := func(bearer string) *httptest.ResponseRecorder {
@@ -178,16 +177,15 @@ func TestForwardedIDTokenBecomesTheCaller(t *testing.T) {
 			forwarded := idp.idToken(t, []string{"agent-platform"})
 			rec := call(forwarded)
 			require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
-			require.True(t, seen.ok, "the caller reaches the handler")
-			assert.Equal(t, "admin@lab.local", seen.id.Email)
-			assert.Equal(t, "sub-admin", seen.id.Subject)
-			assert.Equal(t, []string{"platform-admins"}, seen.id.Groups)
-			assert.Equal(t, identity.SourceSSO, seen.id.Source)
-			assert.False(t, seen.id.Delegated)
-			assert.Equal(t, forwarded, seen.token, "the forwarded ID token is the caller's token")
+			require.NotNil(t, seen.user, "the user reaches the handler")
+			assert.Equal(t, "admin@lab.local", seen.user.Email)
+			assert.Equal(t, "sub-admin", seen.user.ID)
+			assert.Equal(t, []string{"platform-admins"}, seen.user.Groups)
+			assert.False(t, seen.user.IsOBO())
+			assert.Equal(t, forwarded, seen.token, "the forwarded ID token is the user's token")
 
 			assert.Equal(t, http.StatusUnauthorized, call(idp.idToken(t, []string{"portal-client"})).Code, "an untrusted audience is refused")
-			assert.Equal(t, http.StatusUnauthorized, call("").Code, "no token, no caller")
+			assert.Equal(t, http.StatusUnauthorized, call("").Code, "no token, no user")
 		})
 	}
 }
@@ -202,57 +200,23 @@ func trustedIssuerEnvironment(idp *privateIdP) map[string]string {
 	return environment
 }
 
-// An ID token carrying act marks the caller as delegated, so the person's
-// GitHub grant is never fetched for it. mcp-oauth admits a delegated token
-// only through a trusted issuer.
-func TestAttachIdentityMarksDelegatedCallers(t *testing.T) {
+// A bearer mcp-oauth accepts from an issuer that is not the OpenID Provider
+// people sign in with names no user, so it is refused with mcp-oauth's
+// challenge.
+func TestBearerWithoutAProviderIDTokenIsRefused(t *testing.T) {
 	idp := newPrivateIdP(t, "")
-	o, err := newOAuth(OAuthConfig{Settings: oauthSettings(t, trustedIssuerEnvironment(idp))}, "/mcp", quiet())
+	environment := trustedIssuerEnvironment(idp)
+	environment["OAUTH_TRUSTED_ISSUERS"] = strings.Replace(environment["OAUTH_TRUSTED_ISSUERS"], `"openIDProvider":true,`, "", 1)
+	o, err := newOAuth(OAuthConfig{Settings: oauthSettings(t, environment)}, "/mcp", quiet())
 	require.NoError(t, err)
 	t.Cleanup(func() { o.shutdown(context.WithoutCancel(t.Context())) })
-	for _, scenario := range []struct {
-		extra     map[string]any
-		delegated bool
-	}{
-		{},
-		{extra: map[string]any{"act": map[string]any{"iss": "https://muster.example.com", "sub": "agent"}}, delegated: true},
-	} {
-		var seen *identity.Identity
-		h := o.protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			seen, _ = identity.FromContext(r.Context())
-		}))
-		req := httptest.NewRequest(http.MethodGet, "/v1/sources", nil)
-		req.Header.Set("Authorization", "Bearer "+idp.idTokenWith(t, []string{"agent-platform"}, scenario.extra))
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		require.NotNil(t, seen, "%d %s %s", rec.Code, rec.Header().Get("WWW-Authenticate"), rec.Body.String())
-		require.Equal(t, scenario.delegated, seen.Delegated)
-	}
-}
-
-// Without a validated user nothing is attached.
-func TestAttachIdentityWithoutUser(t *testing.T) {
-	o := &oauthRuntime{log: quiet()}
-	rec := httptest.NewRecorder()
-	o.attachIdentity(http.NotFoundHandler()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/sources", nil))
-	assert.Equal(t, http.StatusUnauthorized, rec.Code)
-}
-
-func TestProtectedResources(t *testing.T) {
-	advertised := []string{"https://dex.example.com"}
-	configuration := &oauthserver.Config{Issuer: "https://sm.example.com", ResourceMetadataByPath: map[string]oauthserver.ProtectedResourceConfig{
-		"/":    {ResourceIdentifier: "https://sm.example.com", AuthorizationServers: advertised},
-		"/mcp": {ResourceIdentifier: "https://sm.example.com/mcp", ScopesSupported: []string{"skills"}},
-	}}
-	assert.Equal(t, map[string]oauthserver.ProtectedResourceConfig{
-		"/":        {ResourceIdentifier: "https://sm.example.com", AuthorizationServers: advertised},
-		"/mcp":     {ResourceIdentifier: "https://sm.example.com/mcp", ScopesSupported: []string{"skills"}},
-		api.Prefix: {AuthorizationServers: advertised},
-	}, protectedResources(configuration, "/mcp"), "a configured path keeps its entry; an added one advertises the main resource's servers")
-	assert.Len(t, configuration.ResourceMetadataByPath, 2, "the configuration is not changed")
-
-	assert.Equal(t, map[string]oauthserver.ProtectedResourceConfig{api.Prefix: {}, "/mcp": {}},
-		protectedResources(&oauthserver.Config{Issuer: "https://sm.example.com"}, "/mcp"), "nothing advertised: the server's own issuer")
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/v1/sources", nil)
+	r.Header.Set("Authorization", "Bearer "+idp.idToken(t, []string{"agent-platform"}))
+	o.protect(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("the request reached the API") })).ServeHTTP(w, r)
+	require.Equal(t, http.StatusUnauthorized, w.Code)
+	require.Contains(t, w.Header().Get("WWW-Authenticate"), "resource_metadata=")
+	require.Contains(t, w.Body.String(), "Provider ID token is unavailable", "the bearer itself is valid")
 }
 
 // TestServerGuardsRESTAndMCPButNotProbes wires OAuth through the assembled
@@ -289,7 +253,9 @@ func TestServerGuardsRESTAndMCPButNotProbes(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, status(http.MethodPost, "/v1/resolve", "legacy-service-token"))
 	assert.Equal(t, http.StatusUnauthorized, status(http.MethodPost, "/mcp", ""), "MCP needs a token")
 	assert.Equal(t, http.StatusOK, status(http.MethodGet, "/.well-known/oauth-authorization-server", ""), "metadata stays public")
-
+	for _, path := range []string{api.Prefix, "/mcp"} {
+		assert.Equal(t, http.StatusOK, status(http.MethodGet, "/.well-known/oauth-protected-resource"+path, ""), "%s is a protected resource of its own", path)
+	}
 }
 
 // newLocalhostTLSServer serves TLS with a certificate that covers the

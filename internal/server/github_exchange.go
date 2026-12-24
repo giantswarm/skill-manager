@@ -13,10 +13,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/giantswarm/mcp-oauth/providers/oidc"
 
 	"github.com/giantswarm/skill-manager/internal/catalog"
-	"github.com/giantswarm/skill-manager/internal/identity"
 )
 
 // DefaultGitHubAPIURL is GitHub's REST API.
@@ -30,7 +30,7 @@ type GitHubExchangeConfig struct {
 	ClientID         string
 	ClientIDFile     string
 	ClientSecretFile string
-	// Audience is the RFC 8693 target that releases the person's user token
+	// Audience is the RFC 8693 target that releases the user's access token
 	// of skill-manager's GitHub App, and the App the grant_required answer
 	// names.
 	Audience string
@@ -62,7 +62,7 @@ func (c GitHubExchangeConfig) resolveClientID() (string, error) {
 	return strings.TrimSpace(string(clientID)), nil
 }
 
-// NewGitHubExchange obtains the person's user grant on demand. Tokens are
+// NewGitHubExchange obtains the user's grant on demand. Tokens are
 // neither cached nor attached to a session; only the call that fetched one
 // holds it.
 func NewGitHubExchange(configuration GitHubExchangeConfig) (catalog.GitHubGrant, error) {
@@ -96,14 +96,12 @@ func newGitHubExchange(configuration GitHubExchangeConfig, client *http.Client) 
 	exchanger := oidc.NewTokenExchangeClientWithOptions(oidc.TokenExchangeClientOptions{HTTPClient: client, Logger: logger})
 	app := configuration.Audience
 	token := func(ctx context.Context) (string, error) {
-		person, ok := identity.FromContext(ctx)
-		subjectToken, hasToken := identity.TokenFromContext(ctx)
-		if !ok || !hasToken || subjectToken == "" {
+		user, ok := handler.UserInfoFromContext(ctx)
+		subjectToken, err := handler.ProviderIDTokenFromContext(ctx)
+		if !ok || user == nil || err != nil {
 			return "", fmt.Errorf("%w: a private skill repository needs your verified platform identity to fetch your GitHub authorization", catalog.ErrForbidden)
 		}
-		// A delegated caller, or one whose token cannot show it is not,
-		// never receives the person's GitHub grant.
-		if claims, err := oidc.ParseUnverifiedClaims(subjectToken); err != nil || claims["act"] != nil || person.Delegated {
+		if user.IsOBO() {
 			return "", fmt.Errorf("%w: a private skill repository is read with your own GitHub grant, which an agent acting for you does not receive", catalog.ErrForbidden)
 		}
 		secret, err := os.ReadFile(configuration.ClientSecretFile)
@@ -137,9 +135,9 @@ func newGitHubExchange(configuration GitHubExchangeConfig, client *http.Client) 
 		}
 		return result.AccessToken, nil
 	}
-	return catalog.GitHubGrant{App: app, Token: func(ctx context.Context) (catalog.UserToken, error) {
+	return catalog.GitHubGrant{App: app, Token: func(ctx context.Context) (catalog.UserAccessToken, error) {
 		value, err := token(ctx)
-		return catalog.UserToken{Value: value}, err
+		return catalog.UserAccessToken{Value: value}, err
 	}}
 }
 

@@ -25,7 +25,7 @@ func newRootCmd() *cobra.Command {
 		Use:   "skill-manager",
 		Short: "Skill service for the Agent Platform",
 		Long: `skill-manager owns the Agent Platform's skill sources: it lists the skills
-they hold and pins skills and plugins to commits and digests, for the person
+they hold and pins skills and plugins to commits and digests, for the user
 asking. It is one MCP server behind muster and a REST API for agent-manager
 and the portal.`,
 		SilenceUsage:  true,

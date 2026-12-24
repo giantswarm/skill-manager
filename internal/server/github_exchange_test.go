@@ -2,7 +2,7 @@ package server
 
 import (
 	"bytes"
-	"encoding/base64"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,23 +17,30 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/giantswarm/skill-manager/internal/catalog"
-	"github.com/giantswarm/skill-manager/internal/identity"
 )
 
-// JWTs with a placeholder signature: the server validated the bearer before
-// the exchange reads it.
-var (
-	personToken    = unsignedJWT(`{"sub":"alice"}`)
-	delegatedToken = unsignedJWT(`{"sub":"alice","act":{"sub":"agent"}}`)
-)
-
-func unsignedJWT(claims string) string {
-	encode := base64.RawURLEncoding.EncodeToString
-	return encode([]byte(`{"alg":"RS256"}`)) + "." + encode([]byte(claims)) + ".signature"
+// validatedContext is the context of a request that carried bearer, as the
+// guarded handlers see it.
+func validatedContext(t *testing.T, idp *privateIdP, bearer string) context.Context {
+	t.Helper()
+	o, err := newOAuth(OAuthConfig{Settings: oauthSettings(t, trustedIssuerEnvironment(idp))}, "/mcp", quiet())
+	require.NoError(t, err)
+	t.Cleanup(func() { o.shutdown(context.WithoutCancel(t.Context())) })
+	var ctx context.Context
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/sources", nil)
+	r.Header.Set("Authorization", "Bearer "+bearer)
+	w := httptest.NewRecorder()
+	o.protect(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { ctx = r.Context() })).ServeHTTP(w, r)
+	require.NotNil(t, ctx, "%d %s", w.Code, w.Body.String())
+	return ctx
 }
 
 func TestGitHubExchange(t *testing.T) {
-	for _, scenario := range []string{"success", "delegated actor", "delegated identity", "unparsable token", "missing identity token", "no grant", "broker error", "redirect", "invalid token type", "refresh token", "missing expiry"} {
+	idp := newPrivateIdP(t, "")
+	idToken := idp.idToken(t, []string{"agent-platform"})
+	user := validatedContext(t, idp, idToken)
+	delegated := validatedContext(t, idp, idp.idTokenWith(t, []string{"agent-platform"}, map[string]any{"act": map[string]any{"iss": "https://muster.example.com", "sub": "agent"}}))
+	for _, scenario := range []string{"success", "actor", "no user", "no grant", "broker error", "redirect", "invalid token type", "refresh token", "missing expiry"} {
 		t.Run(scenario, func(t *testing.T) {
 			secretFile := filepath.Join(t.TempDir(), "client-secret")
 			require.NoError(t, os.WriteFile(secretFile, []byte("fixture-secret"), 0o600))
@@ -45,7 +52,7 @@ func TestGitHubExchange(t *testing.T) {
 					require.Equal(t, http.MethodPost, r.Method)
 					require.NoError(t, r.ParseForm())
 					require.Equal(t, oidc.GrantTypeTokenExchange, r.Form.Get("grant_type"))
-					require.Equal(t, personToken, r.Form.Get("subject_token"))
+					require.Equal(t, idToken, r.Form.Get("subject_token"))
 					require.Equal(t, oidc.TokenTypeIDToken, r.Form.Get("subject_token_type"))
 					require.Equal(t, "manager-app", r.Form.Get("audience"))
 					require.Empty(t, r.Form.Get("actor_token"))
@@ -88,15 +95,12 @@ func TestGitHubExchange(t *testing.T) {
 			client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
 			var logs bytes.Buffer
 			configuration := GitHubExchangeConfig{TokenEndpoint: localhostURL(upstream) + "/token", ClientID: "manager-client", ClientSecretFile: secretFile, Audience: "manager-app", Logger: slog.New(slog.NewTextHandler(&logs, nil))}
-			ctx := identity.ContextWith(t.Context(), &identity.Identity{Subject: "alice", Delegated: scenario == "delegated identity"})
+			ctx := user
 			switch scenario {
-			case "delegated actor":
-				ctx = identity.ContextWithToken(ctx, delegatedToken)
-			case "unparsable token":
-				ctx = identity.ContextWithToken(ctx, "not-a-jwt")
-			case "missing identity token":
-			default:
-				ctx = identity.ContextWithToken(ctx, personToken)
+			case "actor":
+				ctx = delegated
+			case "no user":
+				ctx = t.Context()
 			}
 			grant := newGitHubExchange(configuration, client)
 			require.Equal(t, "manager-app", grant.App, "the audience is the App grant_required names")
@@ -111,7 +115,7 @@ func TestGitHubExchange(t *testing.T) {
 			}
 			require.Error(t, err)
 			require.Empty(t, result.Value)
-			for _, value := range []string{personToken, "fixture-secret", "fixture-user-grant", "fixture-refresh"} {
+			for _, value := range []string{idToken, "fixture-secret", "fixture-user-grant", "fixture-refresh"} {
 				require.NotContains(t, err.Error(), value)
 			}
 			if scenario == "no grant" {
@@ -124,11 +128,8 @@ func TestGitHubExchange(t *testing.T) {
 			if scenario == "broker error" {
 				require.Contains(t, logs.String(), "GitHub token exchange")
 			}
-			switch scenario {
-			case "delegated actor", "delegated identity", "unparsable token":
+			if scenario == "actor" || scenario == "no user" {
 				require.ErrorIs(t, err, catalog.ErrForbidden)
-				require.Zero(t, exchanges)
-			case "missing identity token":
 				require.Zero(t, exchanges)
 			}
 		})
@@ -178,7 +179,8 @@ func TestGitHubExchangeRefusesIPLiteralPrivateEndpoint(t *testing.T) {
 	secretFile := filepath.Join(t.TempDir(), "client-secret")
 	require.NoError(t, os.WriteFile(secretFile, []byte("fixture-secret"), 0o600))
 	configuration := GitHubExchangeConfig{TokenEndpoint: upstream.URL + "/token", ClientID: "manager-client", ClientSecretFile: secretFile, Audience: "manager-app"}
-	ctx := identity.ContextWithToken(identity.ContextWith(t.Context(), &identity.Identity{Subject: "alice"}), personToken)
+	idp := newPrivateIdP(t, "")
+	ctx := validatedContext(t, idp, idp.idToken(t, []string{"agent-platform"}))
 
 	result, err := newGitHubExchange(configuration, upstream.Client()).Token(ctx)
 	require.Error(t, err)

@@ -130,51 +130,24 @@ githubOAuthClient.
 {{- end -}}
 
 {{/*
-A URL's host as egress, as JSON {namespace, port}: the namespace of an
-in-cluster Service host (<svc>.<ns>.svc[.cluster.local]), empty for any other
-host; the URL's port, else defaultPort. Call with dict url and defaultPort.
+The NetworkPolicy egress rules for the endpoints the server calls, as a JSON
+list of helm-mcp-lib.networkPolicy.egressRule: the OpenID Provider's
+issuer with oauth.enabled, and the OTLP collector of
+observability.otel.endpoint (default port 4317 for grpc, 4318 for
+http/protobuf).
 */}}
-{{- define "skill-manager.urlEgress" -}}
-{{- $url := urlParse .url -}}
-{{- $hostPort := splitList ":" $url.host -}}
-{{- $port := ternary (last $hostPort) (toString .defaultPort) (gt (len $hostPort) 1) -}}
-{{- $labels := splitList "." (first $hostPort) -}}
-{{- $namespace := "" -}}
-{{- if and (ge (len $labels) 3) (eq (index $labels 2) "svc") -}}
-{{- $namespace = index $labels 1 -}}
-{{- end -}}
-{{- toJson (dict "namespace" $namespace "port" (int $port)) -}}
-{{- end -}}
-
-{{/*
-The egress rules the chart derives from its endpoints, as a JSON list of
-NetworkPolicyEgressRules: Dex's port from the OpenID Provider's issuer (else
-443 for https, 80 for http) with oauth.enabled, and the OTLP collector's port
-from observability.otel.endpoint (else 4317 for grpc, 4318 for http/protobuf).
-Each goes to the Service's namespace for an in-cluster host, to every address
-otherwise.
-*/}}
-{{- define "skill-manager.derivedEgress" -}}
-{{- $targets := list -}}
+{{- define "skill-manager.networkPolicy.egress" -}}
+{{- $rules := list -}}
 {{- $oauth := include "helm-mcp-lib.oauth.values" . | fromJson -}}
 {{- if $oauth.enabled -}}
 {{- $identity := dig "identity" dict (.Values.global | default dict) -}}
 {{- with $oauth.authorizationServer.openIDProvider.issuer | default (dig "issuerUrl" "" $identity) -}}
-{{- $targets = append $targets (include "skill-manager.urlEgress" (dict "url" . "defaultPort" (ternary 80 443 (hasPrefix "http://" .))) | fromJson) -}}
+{{- $rules = append $rules (include "helm-mcp-lib.networkPolicy.egressRule" (dict "ctx" $ "url" .) | fromJson) -}}
 {{- end -}}
 {{- end -}}
-{{- $otel := dig "otel" dict (.Values.observability | default dict) -}}
+{{- $otel := include "helm-mcp-lib.otel.values" . | fromJson -}}
 {{- with $otel.endpoint -}}
-{{- $url := ternary . (printf "grpc://%s" .) (contains "://" .) -}}
-{{- $targets = append $targets (include "skill-manager.urlEgress" (dict "url" $url "defaultPort" (ternary 4318 4317 (hasPrefix "http/" ($otel.protocol | default "grpc")))) | fromJson) -}}
-{{- end -}}
-{{- $rules := list -}}
-{{- range $targets -}}
-{{- $peer := dict "ipBlock" (dict "cidr" "0.0.0.0/0") -}}
-{{- if .namespace -}}
-{{- $peer = dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" .namespace)) -}}
-{{- end -}}
-{{- $rules = append $rules (dict "to" (list $peer) "ports" (list (dict "port" (int .port) "protocol" "TCP"))) -}}
+{{- $rules = append $rules (include "helm-mcp-lib.networkPolicy.egressRule" (dict "ctx" $ "url" . "defaultPort" (ternary 4318 4317 (hasPrefix "http/" $otel.protocol))) | fromJson) -}}
 {{- end -}}
 {{- toJson $rules -}}
 {{- end -}}

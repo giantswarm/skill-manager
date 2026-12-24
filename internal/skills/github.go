@@ -72,10 +72,10 @@ func (g *github) repository(ctx context.Context, owner, repo string) (repoMeta, 
 	return meta, nil
 }
 
-// readableBy asks GitHub whether the holder of userToken can read the
+// readableBy asks GitHub whether the holder of userAccessToken can read the
 // repository: GET /repos/{owner}/{repo} as them answers 200 when they can.
-func (g *github) readableBy(ctx context.Context, owner, repo, userToken string) error {
-	_, err := g.send(ctx, http.MethodGet, fmt.Sprintf("%s/repos/%s/%s", g.apiURL, owner, repo), "application/vnd.github+json", userToken)
+func (g *github) readableBy(ctx context.Context, owner, repo, userAccessToken string) error {
+	_, err := g.send(ctx, http.MethodGet, fmt.Sprintf("%s/repos/%s/%s", g.apiURL, owner, repo), "application/vnd.github+json", userAccessToken)
 	return err
 }
 

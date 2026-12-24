@@ -124,7 +124,7 @@ func TestResolveRefusals(t *testing.T) {
 }
 
 // A private repository whose read failed is withheld too, and a repository a
-// caller names answers the same whether it is private or missing.
+// user names answers the same whether it is private or missing.
 func TestListWithholdsFailedPrivateReadsAndHidesWhichRepositoriesExist(t *testing.T) {
 	repos := []skills.Repository{
 		{RepoURL: catalogtest.PrivateRepo, Private: true, Skills: []skills.Skill{}, Error: `path "x" does not exist at commit ` + catalogtest.MainHead},
@@ -151,7 +151,7 @@ func TestResolveChecksADigestsRegistry(t *testing.T) {
 	assert.ErrorIs(t, err, ErrInvalid)
 }
 
-// A private repository is listed only to a person who can read it; anyone
+// A private repository is listed only to a user who can read it; anyone
 // else gets a count of what was withheld, never its URL.
 func TestListWithholdsPrivateRepositories(t *testing.T) {
 	p := &catalogtest.Pinner{}
@@ -187,7 +187,7 @@ func TestSourcesReportTheirCommit(t *testing.T) {
 	assert.Equal(t, []Source{
 		{URL: catalogtest.SkillsRepo, Ref: "v1.2.0", Path: "skills", ReadOnly: true, Commit: catalogtest.TagHead},
 		{URL: "https://github.com/giantswarm/gone", Error: "GitHub answered 404"},
-	}, got, "a private source the caller cannot read is not named")
+	}, got, "a private source the user cannot read is not named")
 	assert.Equal(t, Withheld{Partial: true, Withheld: 1, Note: noteWithheld}, withheld)
 
 	got, withheld, err = asAlice(New(catalogtest.Lister{Repos: repos}, p)).Sources(t.Context())
@@ -241,7 +241,7 @@ func TestResolveChecksAGivenCommit(t *testing.T) {
 	assert.ErrorIs(t, err, ErrNotFound)
 }
 
-// grantUser is the person's grant fetched on demand: token is what the
+// grantUser is the user's grant fetched on demand: token is what the
 // exchange releases, "" a grant_required refusal; calls counts the fetches.
 type grantUser struct {
 	token   string
@@ -250,16 +250,16 @@ type grantUser struct {
 }
 
 func (g *grantUser) grant() GitHubGrant {
-	return GitHubGrant{App: "skill-manager-app", Token: func(context.Context) (UserToken, error) {
+	return GitHubGrant{App: "skill-manager-app", Token: func(context.Context) (UserAccessToken, error) {
 		g.calls++
 		if g.token == "" {
-			return UserToken{}, &ErrGrantRequired{App: "skill-manager-app", Reason: "grant it"}
+			return UserAccessToken{}, &ErrGrantRequired{App: "skill-manager-app", Reason: "grant it"}
 		}
-		return UserToken{Value: g.token, Refused: g.refused}, nil
+		return UserAccessToken{Value: g.token, Refused: g.refused}, nil
 	}}
 }
 
-// readableAs counts the person-token checks the pinner was asked.
+// readableAs counts the user-token checks the pinner was asked.
 func readableAs(p *catalogtest.Pinner) int {
 	n := 0
 	for _, c := range p.Calls() {
@@ -272,7 +272,7 @@ func readableAs(p *catalogtest.Pinner) int {
 
 // Listing never asks for the grant: without one, a private source is
 // withheld and counted, the App to grant is named in a field, and its URL is
-// not given. With the grant fetched on demand, GitHub decides as the person:
+// not given. With the grant fetched on demand, GitHub decides as the user:
 // readable, it is listed; not readable, withheld without a grant hint.
 func TestListingFetchesTheGrantOnlyForPrivateRepositoriesAndNeverAsks(t *testing.T) {
 	repos := []skills.Repository{
@@ -299,14 +299,14 @@ func TestListingFetchesTheGrantOnlyForPrivateRepositoriesAndNeverAsks(t *testing
 	user.token = "ghu-alice"
 	res, err = svc.List(t.Context(), "", false)
 	require.NoError(t, err)
-	assert.Equal(t, repos, res.Repositories, "GitHub answers 200 as the person: listed")
+	assert.Equal(t, repos, res.Repositories, "GitHub answers 200 as the user: listed")
 	assert.Equal(t, Withheld{}, res.Withheld)
 
 	user.token = "ghu-bob"
 	res, err = svc.List(t.Context(), "", false)
 	require.NoError(t, err)
-	assert.Equal(t, []skills.Repository{repos[0]}, res.Repositories, "GitHub answers 404 as the person: withheld")
-	assert.Equal(t, Withheld{Partial: true, Withheld: 1, Note: noteWithheld}, res.Withheld, "no grant to ask for: the person has one")
+	assert.Equal(t, []skills.Repository{repos[0]}, res.Repositories, "GitHub answers 404 as the user: withheld")
+	assert.Equal(t, Withheld{Partial: true, Withheld: 1, Note: noteWithheld}, res.Withheld, "no grant to ask for: the user has one")
 
 	user.token = "ghu-revoked"
 	res, err = svc.List(t.Context(), "", false)
@@ -318,12 +318,12 @@ func TestListingFetchesTheGrantOnlyForPrivateRepositoriesAndNeverAsks(t *testing
 	_, err = New(catalogtest.Lister{Repos: repos[:1]}, pinner).WithGitHubGrant(public.grant()).List(t.Context(), "", false)
 	require.NoError(t, err)
 	assert.Zero(t, public.calls, "a public repository never fetches the grant")
-	assert.Zero(t, readableAs(pinner), "nor asks GitHub as the person")
+	assert.Zero(t, readableAs(pinner), "nor asks GitHub as the user")
 }
 
-// An explicit action that needs the person's view of a private repository,
+// An explicit action that needs the user's view of a private repository,
 // pinning it or reading its content, answers grant_required without the
-// grant, forbidden when GitHub says the person cannot read it, and goes
+// grant, forbidden when GitHub says the user cannot read it, and goes
 // through when GitHub says they can.
 func TestPinningAPrivateRepositoryAsksForTheGrant(t *testing.T) {
 	user := &grantUser{}
@@ -353,7 +353,7 @@ func TestPinningAPrivateRepositoryAsksForTheGrant(t *testing.T) {
 
 	user.token = "ghu-bob"
 	_, err = svc.Resolve(t.Context(), request)
-	require.ErrorIs(t, err, ErrForbidden, "GitHub answers 404 as the person")
+	require.ErrorIs(t, err, ErrForbidden, "GitHub answers 404 as the user")
 	_, err = contentService().WithGitHubGrant(user.grant()).Skill(t.Context(), catalogtest.PrivateRepo, catalogtest.MainHead, "x")
 	require.ErrorIs(t, err, ErrForbidden)
 

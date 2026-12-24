@@ -104,13 +104,13 @@ type errorBody struct {
 	Item  *int   `json:"item,omitempty"`
 	List  string `json:"list,omitempty"`
 	// Code, Apps and Message are set only for a missing grant: code
-	// grant_required, the provider Apps (muster's names) the person must
+	// grant_required, the provider Apps (muster's names) the user must
 	// grant, and why.
 	Code    string   `json:"code,omitempty"`
 	Apps    []string `json:"apps,omitempty"`
 	Message string   `json:"message,omitempty"`
-	// ConnectURL is where the person connects GitHub to skill-manager, when
-	// skill-manager holds the grant: a link for the person's browser, bound
+	// ConnectURL is where the user connects GitHub to skill-manager, when
+	// skill-manager holds the grant: a link for the user's browser, bound
 	// to them, never for a model.
 	ConnectURL string `json:"connectUrl,omitempty"`
 }
@@ -133,7 +133,7 @@ func (h *REST) writeError(w http.ResponseWriter, err error) {
 }
 
 // statusOf is the HTTP status of a catalog error. A missing grant is 403:
-// the bearer is valid, the person's GitHub grant is what is missing.
+// the bearer is valid, the user's GitHub grant is what is missing.
 func statusOf(err error) int {
 	if _, ok := errors.AsType[*catalog.ErrGrantRequired](err); ok {
 		return http.StatusForbidden
