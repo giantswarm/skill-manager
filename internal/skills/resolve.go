@@ -44,7 +44,7 @@ type Resolver struct {
 	meta   *lru.Cache[string, metaEntry]
 }
 
-// resolverCacheMax bounds the per-person access answers and the repository
+// resolverCacheMax bounds the per-user access answers and the repository
 // metadata.
 const resolverCacheMax = 4096
 
@@ -57,7 +57,7 @@ type metaEntry struct {
 	until time.Time
 }
 
-// ErrNotReadable marks a private skill repository the person asking cannot
+// ErrNotReadable marks a private skill repository the user asking cannot
 // read: no agent of theirs may reference it.
 var ErrNotReadable = errors.New("skill repository not readable")
 
@@ -86,7 +86,7 @@ func (r *Resolver) repository(ctx context.Context, owner, repo string) (repoMeta
 	return m, nil
 }
 
-// accessTTL is how long a person's answer for a repository is reused.
+// accessTTL is how long a user's answer for a repository is reused.
 const accessTTL = 5 * time.Minute
 
 type accessEntry struct {
@@ -96,7 +96,7 @@ type accessEntry struct {
 
 // RequireReadable refuses a private repoURL: a public repository is
 // readable by everyone, and a private one only through RequireReadableAs,
-// with the person's own token.
+// with the user's own token.
 func (r *Resolver) RequireReadable(ctx context.Context, repoURL string) error {
 	owner, repo, err := parseRepoURL(repoURL)
 	if err != nil {
@@ -126,19 +126,19 @@ func (r *Resolver) readable(ctx context.Context, repoURL, owner, repo string) er
 	return nil
 }
 
-// ErrUserTokenRefused marks a person's GitHub user token GitHub does not
+// ErrUserAccessTokenRefused marks a user's GitHub access token GitHub does not
 // accept (401): their grant is gone or expired.
-var ErrUserTokenRefused = errors.New("GitHub refused the user token")
+var ErrUserAccessTokenRefused = errors.New("GitHub refused the user access token")
 
 // RequireReadableAs refuses repoURL unless GitHub lets the holder of
-// userToken, the person's user token of skill-manager's GitHub App, read it.
-// Visibility is the configured token's view, shared by every caller; a
-// public repository is readable by everyone and never sends userToken. A
-// private one is readable when GET /repos/{owner}/{repo} as the person
+// userAccessToken, the user's access token of skill-manager's GitHub App, read it.
+// Visibility is the configured token's view, shared by every user; a
+// public repository is readable by everyone and never sends userAccessToken. A
+// private one is readable when GET /repos/{owner}/{repo} as the user
 // answers 200; 404 and 403 are not readable. A refusal is reused for
 // accessTTL per token; access is asked each call, so a revoked grant or lost
 // access shows on the next call.
-func (r *Resolver) RequireReadableAs(ctx context.Context, repoURL, userToken string) error {
+func (r *Resolver) RequireReadableAs(ctx context.Context, repoURL, userAccessToken string) error {
 	owner, repo, err := parseRepoURL(repoURL)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrUnresolvable, err)
@@ -150,21 +150,21 @@ func (r *Resolver) RequireReadableAs(ctx context.Context, repoURL, userToken str
 	if !meta.Private {
 		return nil
 	}
-	if userToken == "" {
+	if userAccessToken == "" {
 		return fmt.Errorf("%w: you cannot read %s: it is private and skill-manager has no GitHub grant of yours", ErrNotReadable, repoURL)
 	}
-	sum := sha256.Sum256([]byte(userToken))
+	sum := sha256.Sum256([]byte(userAccessToken))
 	key := "token:" + hex.EncodeToString(sum[:]) + " " + strings.ToLower(owner+"/"+repo)
 	if e, ok := r.access.Get(key); ok && time.Now().Before(e.until) {
 		return e.err
 	}
-	err = r.gh.readableBy(ctx, owner, repo, userToken)
+	err = r.gh.readableBy(ctx, owner, repo, userAccessToken)
 	var api *apiError
 	switch {
 	case err == nil:
 		return nil
 	case errors.As(err, &api) && api.status == http.StatusUnauthorized:
-		return fmt.Errorf("%w: %s", ErrUserTokenRefused, repoURL)
+		return fmt.Errorf("%w: %s", ErrUserAccessTokenRefused, repoURL)
 	case errors.As(err, &api) && !api.rateLimited && (api.status == http.StatusNotFound || api.status == http.StatusForbidden):
 		err = fmt.Errorf("%w: %s is private and your GitHub account cannot read it; ask its owners for read access", ErrNotReadable, repoURL)
 	default:

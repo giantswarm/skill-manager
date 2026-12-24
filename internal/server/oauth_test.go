@@ -140,7 +140,7 @@ func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)
 
 // TestForwardedIDTokenBecomesTheCaller is the platform path: muster (or the
 // portal through the gateway) forwards the provider's ID token; once
-// mcp-oauth has validated it, the request carries the caller and the token.
+// mcp-oauth has validated it, the request carries the user and the token.
 // It holds both for the deprecated trusted audiences and for a trusted
 // issuer marked as the OpenID Provider, which the chart renders.
 func TestForwardedIDTokenBecomesTheCaller(t *testing.T) {
@@ -182,10 +182,10 @@ func TestForwardedIDTokenBecomesTheCaller(t *testing.T) {
 			assert.Equal(t, "sub-admin", seen.user.ID)
 			assert.Equal(t, []string{"platform-admins"}, seen.user.Groups)
 			assert.False(t, seen.user.IsOBO())
-			assert.Equal(t, forwarded, seen.token, "the forwarded ID token is the caller's token")
+			assert.Equal(t, forwarded, seen.token, "the forwarded ID token is the user's token")
 
 			assert.Equal(t, http.StatusUnauthorized, call(idp.idToken(t, []string{"portal-client"})).Code, "an untrusted audience is refused")
-			assert.Equal(t, http.StatusUnauthorized, call("").Code, "no token, no caller")
+			assert.Equal(t, http.StatusUnauthorized, call("").Code, "no token, no user")
 		})
 	}
 }

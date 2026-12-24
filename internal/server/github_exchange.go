@@ -30,7 +30,7 @@ type GitHubExchangeConfig struct {
 	ClientID         string
 	ClientIDFile     string
 	ClientSecretFile string
-	// Audience is the RFC 8693 target that releases the person's user token
+	// Audience is the RFC 8693 target that releases the user's access token
 	// of skill-manager's GitHub App, and the App the grant_required answer
 	// names.
 	Audience string
@@ -62,7 +62,7 @@ func (c GitHubExchangeConfig) resolveClientID() (string, error) {
 	return strings.TrimSpace(string(clientID)), nil
 }
 
-// NewGitHubExchange obtains the person's user grant on demand. Tokens are
+// NewGitHubExchange obtains the user's grant on demand. Tokens are
 // neither cached nor attached to a session; only the call that fetched one
 // holds it.
 func NewGitHubExchange(configuration GitHubExchangeConfig) (catalog.GitHubGrant, error) {
@@ -135,9 +135,9 @@ func newGitHubExchange(configuration GitHubExchangeConfig, client *http.Client) 
 		}
 		return result.AccessToken, nil
 	}
-	return catalog.GitHubGrant{App: app, Token: func(ctx context.Context) (catalog.UserToken, error) {
+	return catalog.GitHubGrant{App: app, Token: func(ctx context.Context) (catalog.UserAccessToken, error) {
 		value, err := token(ctx)
-		return catalog.UserToken{Value: value}, err
+		return catalog.UserAccessToken{Value: value}, err
 	}}
 }
 

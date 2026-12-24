@@ -21,7 +21,7 @@ import (
 
 // A 2025-11-25 client declares URL mode elicitation at initialize only, so
 // its session keeps that capability for the call that needs the connect URL,
-// and serves no other caller.
+// and serves no other user.
 func TestLegacyClientIsAskedWithTheConnectURLInItsSession(t *testing.T) {
 	idp := newPrivateIdP(t, "")
 	environment := trustedIssuerEnvironment(idp)
@@ -74,5 +74,5 @@ func TestLegacyClientIsAskedWithTheConnectURLInItsSession(t *testing.T) {
 	require.Contains(t, answer.Body.String(), "https://skill-manager.example/connect/github")
 
 	someoneElse := idp.idTokenWith(t, []string{"agent-platform"}, map[string]any{"sub": "sub-someone-else"})
-	require.Equal(t, http.StatusNotFound, post(someoneElse, session, call).Code, "the session serves its own caller only")
+	require.Equal(t, http.StatusNotFound, post(someoneElse, session, call).Code, "the session serves its own user only")
 }

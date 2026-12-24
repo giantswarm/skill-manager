@@ -98,7 +98,7 @@ var itemSchema = map[string]any{
 }
 
 // NewMCPServer builds the MCP server with its tool policy and tracing.
-// With elicitor, a call that needs the person to connect GitHub to
+// With elicitor, a call that needs the user to connect GitHub to
 // skill-manager is answered with a URL elicitation of the connect URL.
 func NewMCPServer(svc *catalog.Service, version string, elicitor *URLElicitor) *mcpserver.MCPServer {
 	s := mcpserver.NewMCPServer("skill-manager", version,
@@ -159,7 +159,7 @@ func NewMCPServer(svc *catalog.Service, version string, elicitor *URLElicitor) *
 
 	s.AddTool(mcp.NewTool(ToolGetSkill,
 		tooldescmcpgo.Describe("Read one skill of the catalogue at a commit: its SKILL.md and its files.",
-			"Returns name, description, tags, instructions (the body below the frontmatter) and files (path, size, sha; SKILL.md first, at most 200, filesTruncated past that). A file below a nested SKILL.md belongs to that skill. Only a full commit id, only below a configured source, and a private repository only for a caller who can read it."),
+			"Returns name, description, tags, instructions (the body below the frontmatter) and files (path, size, sha; SKILL.md first, at most 200, filesTruncated past that). A file below a nested SKILL.md belongs to that skill. Only a full commit id, only below a configured source, and a private repository only for a user who can read it."),
 		readOnly(),
 		mcp.WithString("url", mcp.Required(), mcp.Description("https://github.com/<owner>/<repo>, a configured source")),
 		mcp.WithString("commit", mcp.Required(), mcp.Description("Full commit id, as list_skills reports it")),

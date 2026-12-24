@@ -1,7 +1,7 @@
 // Package server assembles the single HTTP listener: health endpoints, the
 // REST API and the MCP streamable-HTTP endpoint, both behind the same OAuth
 // guard when configured. Without OAuth there is no authentication and no
-// caller: only a server nothing but a trusted proxy can reach runs that way,
+// user: only a server nothing but a trusted proxy can reach runs that way,
 // and private repositories are then refused to everyone.
 package server
 
@@ -31,7 +31,7 @@ type Config struct {
 	// OAuth, when set, makes the server an OAuth 2.1 resource server: the MCP
 	// endpoint and the REST API require a bearer token the platform IdP
 	// issued (forwarded by muster, agent-manager or the portal) or this
-	// server's own, and every call carries the caller's identity. Off:
+	// server's own, and every call carries the user's identity. Off:
 	// anonymous.
 	OAuth *OAuthConfig
 	// Origins names the Host values a proxy in front of the listener keeps
@@ -79,7 +79,7 @@ func New(cfg Config, rest *api.REST, mcpSrv *mcpserver.MCPServer, log *slog.Logg
 			}
 		}
 	} else if cfg.GitHubGrants != nil {
-		return nil, errors.New("skill-manager's GitHub grants need OAuth: it is keyed by the caller's verified identity")
+		return nil, errors.New("skill-manager's GitHub grants need OAuth: it is keyed by the user's verified identity")
 	}
 
 	// The REST API on its own mux so one guard covers every route; the
@@ -119,7 +119,7 @@ func New(cfg Config, rest *api.REST, mcpSrv *mcpserver.MCPServer, log *slog.Logg
 // session is stateless too, so any replica answers it. With them, a
 // 2025-11-25 session keeps the capabilities its initialize declared, among
 // them URL mode elicitation, which the connect URL needs; the session is
-// bound to its caller and lives on the replica that holds the grants.
+// bound to its user and lives on the replica that holds the grants.
 func (s *Server) mcpSessions(cfg Config) []mcpserver.StreamableHTTPOption {
 	options := []mcpserver.StreamableHTTPOption{
 		mcpserver.WithEndpointPath(cfg.MCPPath),
@@ -131,7 +131,7 @@ func (s *Server) mcpSessions(cfg Config) []mcpserver.StreamableHTTPOption {
 	return append(options, urlelicitationmcpgo.CallerBoundLegacySessionOptions(handler.AuthorizationContextID, time.Hour)...)
 }
 
-// guard requires an authenticated caller when OAuth is on.
+// guard requires an authenticated user when OAuth is on.
 func (s *Server) guard(next http.Handler) http.Handler {
 	if s.oauth == nil {
 		return next

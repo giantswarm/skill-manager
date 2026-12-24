@@ -216,7 +216,7 @@ func TestRefreshIsThrottled(t *testing.T) {
 	assert.Equal(t, before, *hits)
 }
 
-// Repositories callers name cannot evict the configured sources' listings.
+// Repositories users name cannot evict the configured sources' listings.
 func TestNamedRepositoriesDoNotEvictTheConfiguredSources(t *testing.T) {
 	gh, hits := wrapGitHub(t)
 	d := New(Config{Repositories: []Source{{URL: agentSkills}}, APIURL: gh.URL, Tokens: StaticToken("secret"), CacheTTL: time.Minute}, nil)

@@ -37,8 +37,8 @@ func validatedContext(t *testing.T, idp *privateIdP, bearer string) context.Cont
 
 func TestGitHubExchange(t *testing.T) {
 	idp := newPrivateIdP(t, "")
-	userToken := idp.idToken(t, []string{"agent-platform"})
-	user := validatedContext(t, idp, userToken)
+	idToken := idp.idToken(t, []string{"agent-platform"})
+	user := validatedContext(t, idp, idToken)
 	delegated := validatedContext(t, idp, idp.idTokenWith(t, []string{"agent-platform"}, map[string]any{"act": map[string]any{"iss": "https://muster.example.com", "sub": "agent"}}))
 	for _, scenario := range []string{"success", "actor", "no user", "no grant", "broker error", "redirect", "invalid token type", "refresh token", "missing expiry"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -52,7 +52,7 @@ func TestGitHubExchange(t *testing.T) {
 					require.Equal(t, http.MethodPost, r.Method)
 					require.NoError(t, r.ParseForm())
 					require.Equal(t, oidc.GrantTypeTokenExchange, r.Form.Get("grant_type"))
-					require.Equal(t, userToken, r.Form.Get("subject_token"))
+					require.Equal(t, idToken, r.Form.Get("subject_token"))
 					require.Equal(t, oidc.TokenTypeIDToken, r.Form.Get("subject_token_type"))
 					require.Equal(t, "manager-app", r.Form.Get("audience"))
 					require.Empty(t, r.Form.Get("actor_token"))
@@ -115,7 +115,7 @@ func TestGitHubExchange(t *testing.T) {
 			}
 			require.Error(t, err)
 			require.Empty(t, result.Value)
-			for _, value := range []string{userToken, "fixture-secret", "fixture-user-grant", "fixture-refresh"} {
+			for _, value := range []string{idToken, "fixture-secret", "fixture-user-grant", "fixture-refresh"} {
 				require.NotContains(t, err.Error(), value)
 			}
 			if scenario == "no grant" {
