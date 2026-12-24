@@ -130,13 +130,13 @@ githubOAuthClient.
 {{- end -}}
 
 {{/*
-The egress rules the chart derives from the endpoints the server calls, as a
-JSON list of helm-mcp-lib.networkPolicy.egressRule: the OpenID Provider's
+The NetworkPolicy egress rules for the endpoints the server calls, as a JSON
+list of helm-mcp-lib.networkPolicy.egressRule: the OpenID Provider's
 issuer with oauth.enabled, and the OTLP collector of
 observability.otel.endpoint (default port 4317 for grpc, 4318 for
 http/protobuf).
 */}}
-{{- define "skill-manager.derivedEgress" -}}
+{{- define "skill-manager.networkPolicy.egress" -}}
 {{- $rules := list -}}
 {{- $oauth := include "helm-mcp-lib.oauth.values" . | fromJson -}}
 {{- if $oauth.enabled -}}

@@ -96,12 +96,12 @@ func newGitHubExchange(configuration GitHubExchangeConfig, client *http.Client) 
 	exchanger := oidc.NewTokenExchangeClientWithOptions(oidc.TokenExchangeClientOptions{HTTPClient: client, Logger: logger})
 	app := configuration.Audience
 	token := func(ctx context.Context) (string, error) {
-		person, ok := handler.UserInfoFromContext(ctx)
+		user, ok := handler.UserInfoFromContext(ctx)
 		subjectToken, err := handler.ProviderIDTokenFromContext(ctx)
-		if !ok || person == nil || err != nil {
+		if !ok || user == nil || err != nil {
 			return "", fmt.Errorf("%w: a private skill repository needs your verified platform identity to fetch your GitHub authorization", catalog.ErrForbidden)
 		}
-		if person.IsOBO() {
+		if user.IsOBO() {
 			return "", fmt.Errorf("%w: a private skill repository is read with your own GitHub grant, which an agent acting for you does not receive", catalog.ErrForbidden)
 		}
 		secret, err := os.ReadFile(configuration.ClientSecretFile)

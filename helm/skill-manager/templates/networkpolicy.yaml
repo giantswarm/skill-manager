@@ -1,1 +1,1 @@
-{{ include "helm-mcp-lib.networkPolicy" (dict "ctx" . "egress" (include "skill-manager.derivedEgress" . | fromJsonArray)) }}
+{{ include "helm-mcp-lib.networkPolicy" (dict "ctx" . "egress" (include "skill-manager.networkPolicy.egress" . | fromJsonArray)) }}
