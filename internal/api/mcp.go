@@ -42,9 +42,9 @@ type SourcesResult struct {
 }
 
 // toolPolicy records mcp.server.operation.duration per tool and an audit
-// record of each call: the tool, its outcome and the validated caller's
+// record of each call: the tool, its outcome and the validated user's
 // issuer, subject and actor, never arguments or an email. No deadline is set:
-// a retried call waits for the person's grant.
+// a retried call waits for the user's grant.
 func toolPolicy() mcpserver.ServerOption {
 	return policymcpgo.New(toolpolicy.Options{Timeout: -1, Logger: slog.Default(), User: handler.UserLogValuer})
 }

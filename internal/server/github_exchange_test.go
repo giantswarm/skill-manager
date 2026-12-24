@@ -37,10 +37,10 @@ func validatedContext(t *testing.T, idp *privateIdP, bearer string) context.Cont
 
 func TestGitHubExchange(t *testing.T) {
 	idp := newPrivateIdP(t, "")
-	personToken := idp.idToken(t, []string{"agent-platform"})
-	person := validatedContext(t, idp, personToken)
+	userToken := idp.idToken(t, []string{"agent-platform"})
+	user := validatedContext(t, idp, userToken)
 	delegated := validatedContext(t, idp, idp.idTokenWith(t, []string{"agent-platform"}, map[string]any{"act": map[string]any{"iss": "https://muster.example.com", "sub": "agent"}}))
-	for _, scenario := range []string{"success", "delegated caller", "unauthenticated caller", "no grant", "broker error", "redirect", "invalid token type", "refresh token", "missing expiry"} {
+	for _, scenario := range []string{"success", "actor", "no user", "no grant", "broker error", "redirect", "invalid token type", "refresh token", "missing expiry"} {
 		t.Run(scenario, func(t *testing.T) {
 			secretFile := filepath.Join(t.TempDir(), "client-secret")
 			require.NoError(t, os.WriteFile(secretFile, []byte("fixture-secret"), 0o600))
@@ -52,7 +52,7 @@ func TestGitHubExchange(t *testing.T) {
 					require.Equal(t, http.MethodPost, r.Method)
 					require.NoError(t, r.ParseForm())
 					require.Equal(t, oidc.GrantTypeTokenExchange, r.Form.Get("grant_type"))
-					require.Equal(t, personToken, r.Form.Get("subject_token"))
+					require.Equal(t, userToken, r.Form.Get("subject_token"))
 					require.Equal(t, oidc.TokenTypeIDToken, r.Form.Get("subject_token_type"))
 					require.Equal(t, "manager-app", r.Form.Get("audience"))
 					require.Empty(t, r.Form.Get("actor_token"))
@@ -95,11 +95,11 @@ func TestGitHubExchange(t *testing.T) {
 			client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
 			var logs bytes.Buffer
 			configuration := GitHubExchangeConfig{TokenEndpoint: localhostURL(upstream) + "/token", ClientID: "manager-client", ClientSecretFile: secretFile, Audience: "manager-app", Logger: slog.New(slog.NewTextHandler(&logs, nil))}
-			ctx := person
+			ctx := user
 			switch scenario {
-			case "delegated caller":
+			case "actor":
 				ctx = delegated
-			case "unauthenticated caller":
+			case "no user":
 				ctx = t.Context()
 			}
 			grant := newGitHubExchange(configuration, client)
@@ -115,7 +115,7 @@ func TestGitHubExchange(t *testing.T) {
 			}
 			require.Error(t, err)
 			require.Empty(t, result.Value)
-			for _, value := range []string{personToken, "fixture-secret", "fixture-user-grant", "fixture-refresh"} {
+			for _, value := range []string{userToken, "fixture-secret", "fixture-user-grant", "fixture-refresh"} {
 				require.NotContains(t, err.Error(), value)
 			}
 			if scenario == "no grant" {
@@ -128,7 +128,7 @@ func TestGitHubExchange(t *testing.T) {
 			if scenario == "broker error" {
 				require.Contains(t, logs.String(), "GitHub token exchange")
 			}
-			if scenario == "delegated caller" || scenario == "unauthenticated caller" {
+			if scenario == "actor" || scenario == "no user" {
 				require.ErrorIs(t, err, catalog.ErrForbidden)
 				require.Zero(t, exchanges)
 			}

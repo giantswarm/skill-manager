@@ -21,7 +21,7 @@ import (
 // session's ID token byte-identical (MCPServer auth.forwardToken), and
 // agent-manager and the portal forward the person's ID token; it is
 // validated against the provider's JWKS as a trusted issuer
-// (OAUTH_TRUSTED_ISSUERS). The validated caller then travels with the request
+// (OAUTH_TRUSTED_ISSUERS). The validated user then travels with the request
 // (handler.UserInfoFromContext, handler.ProviderIDTokenFromContext).
 type OAuthConfig struct {
 	// Settings is mcp-oauth's configuration, read from the OAUTH_* variables
@@ -59,8 +59,8 @@ func (o *oauthRuntime) register(mux *http.ServeMux) {
 
 // protect requires a valid bearer token (mcp-oauth ValidateToken: this
 // server's own access tokens, or a forwarded ID token of a trusted issuer)
-// that yields the provider's ID token: every caller is a person the provider
-// signed in.
+// that yields the provider's ID token: every user is one the provider signed
+// in.
 func (o *oauthRuntime) protect(next http.Handler) http.Handler {
 	return o.handler.ValidateToken(o.handler.RequireProviderIDToken(next))
 }

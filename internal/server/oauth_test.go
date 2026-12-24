@@ -177,7 +177,7 @@ func TestForwardedIDTokenBecomesTheCaller(t *testing.T) {
 			forwarded := idp.idToken(t, []string{"agent-platform"})
 			rec := call(forwarded)
 			require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
-			require.NotNil(t, seen.user, "the caller reaches the handler")
+			require.NotNil(t, seen.user, "the user reaches the handler")
 			assert.Equal(t, "admin@lab.local", seen.user.Email)
 			assert.Equal(t, "sub-admin", seen.user.ID)
 			assert.Equal(t, []string{"platform-admins"}, seen.user.Groups)
@@ -201,7 +201,7 @@ func trustedIssuerEnvironment(idp *privateIdP) map[string]string {
 }
 
 // A bearer mcp-oauth accepts from an issuer that is not the OpenID Provider
-// people sign in with names no person, so it is refused with mcp-oauth's
+// people sign in with names no user, so it is refused with mcp-oauth's
 // challenge.
 func TestBearerWithoutAProviderIDTokenIsRefused(t *testing.T) {
 	idp := newPrivateIdP(t, "")

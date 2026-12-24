@@ -10,9 +10,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The audit record of a tool call names the validated caller by issuer and
+// The audit record of a tool call names the validated user by issuer and
 // subject, never by email.
-func TestToolCallAuditNamesTheCallerWithoutTheirEmail(t *testing.T) {
+func TestToolCallAuditNamesTheUserWithoutTheirEmail(t *testing.T) {
 	var logs bytes.Buffer
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
