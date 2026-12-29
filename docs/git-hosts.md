@@ -22,7 +22,7 @@ Refs, paths, commits and plugins behave the same on both.
 gitHosts:
   - name: corp
     type: gitlab
-    url: https://gitlab.example.com:8443
+    url: https://gitlab.example.com:9443
     caSecretRef:            # only for a private CA
       name: corp-ca
       key: ca.crt
@@ -34,7 +34,7 @@ gitHosts:
             name: skill-manager-gitlab
             key: clientSecret
 sources:
-  - https://gitlab.example.com:8443/platform/ai/skills
+  - https://gitlab.example.com:9443/platform/ai/skills
 ```
 
 Without `gitlab.oauth.client` only the host's public projects can be read.
