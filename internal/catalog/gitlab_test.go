@@ -192,6 +192,36 @@ func TestPersonWithoutAccessCannotTellAPrivateProject(t *testing.T) {
 	}
 }
 
+// Nor do they learn that a private project is one of the configured sources,
+// which would tell that it exists: it answers like a missing project no
+// source names.
+func TestPersonWithoutAccessCannotTellAConfiguredProject(t *testing.T) {
+	for name, p := range map[string]*person{
+		"connected, no member": {token: gitlabtest.Bob},
+		"not connected":        {},
+		"no OAuth client":      nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, p, private)
+			assert.Equal(t, answers(t, f, missing), answers(t, f, private))
+			listing, err := f.svc.List(t.Context(), f.url(private), false)
+			require.NoError(t, err)
+			require.Len(t, listing.Repositories, 1)
+			assert.Nil(t, listing.Repositories[0].FetchedAt, "when it was read tells that somebody read it")
+		})
+	}
+}
+
+// A project the caller can read that no source holds is refused by name.
+func TestContentOfAReadableProjectOutsideTheSources(t *testing.T) {
+	f := newFixture(t, &person{token: gitlabtest.Alice})
+	for _, project := range []string{public, private} {
+		_, err := f.svc.Skill(t.Context(), f.url(project), head, "skills/triage")
+		require.ErrorIs(t, err, catalog.ErrInvalid)
+		assert.Contains(t, err.Error(), "is in no configured skill source")
+	}
+}
+
 // A listing withholds the sources the caller cannot read without their URLs,
 // and never asks for the grant.
 func TestListingWithholdsGitLabSources(t *testing.T) {

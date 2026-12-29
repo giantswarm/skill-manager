@@ -51,12 +51,21 @@ func (s *Service) allowContent(ctx context.Context, repoURL, commit, dir string)
 	if err != nil {
 		return nil, "", "", fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
+	var outside error
 	if !s.skills.Holds(repoURL, dir) {
-		return nil, "", "", fmt.Errorf("%w: %s at %q is in no configured skill source", ErrInvalid, repoURL, dir)
+		outside = fmt.Errorf("%w: %s at %q is in no configured skill source", ErrInvalid, repoURL, dir)
+		if !s.hidesUnknown(repoURL) {
+			return nil, "", "", outside
+		}
 	}
 	access, err := s.open(ctx, repoURL, s.callGrants())
 	if err != nil {
 		return nil, "", "", classify(err)
+	}
+	if outside != nil {
+		// Said only of a project the user can read: that another one is
+		// configured would tell that it exists.
+		return nil, "", "", outside
 	}
 	if access != nil {
 		return access, strings.ToLower(commit), dir, nil

@@ -200,7 +200,7 @@ func (s *Service) List(ctx context.Context, source string, refresh bool) (*Listi
 	grants := s.callGrants()
 	var wg sync.WaitGroup
 	for i, repo := range res.Repositories {
-		wg.Go(func() { shown[i], hidden[i] = s.visible(ctx, repo, refresh, grants) })
+		wg.Go(func() { shown[i], hidden[i] = s.visible(ctx, repo, source != "", refresh, grants) })
 	}
 	wg.Wait()
 	out := &Listing{Result: skills.Result{Repositories: make([]skills.Repository, 0, len(shown))}, Withheld: withheldOf(hidden)}
@@ -218,8 +218,9 @@ func (s *Service) List(ctx context.Context, source string, refresh bool) (*Listi
 // cannot read is listed here, with the user's own token. For a repository the
 // user named, not a configured one, a missing and an unreadable repository
 // get the same answer: the listing does not tell which private repositories
-// exist.
-func (s *Service) visible(ctx context.Context, repo skills.Repository, refresh bool, grants callGrants) (skills.Repository, *withheldEntry) {
+// exist. A named GitLab project gets it whether it is configured or not,
+// since a configured one exists.
+func (s *Service) visible(ctx context.Context, repo skills.Repository, named, refresh bool, grants callGrants) (skills.Repository, *withheldEntry) {
 	if !repo.Private && repo.Error == "" {
 		return repo, nil
 	}
@@ -237,6 +238,10 @@ func (s *Service) visible(ctx context.Context, repo skills.Repository, refresh b
 		return repo, nil
 	}
 	configured := s.configured(repo.RepoURL)
+	if named && s.hidesUnknown(repo.RepoURL) {
+		configured = false
+		repo = skills.Repository{RepoURL: repo.RepoURL, Private: true}
+	}
 	if configured && private {
 		return skills.Repository{}, s.withheldFor(repo.RepoURL, err)
 	}
