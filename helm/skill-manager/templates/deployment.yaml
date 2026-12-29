@@ -1,15 +1,15 @@
 {{- /*
 The Deployment is helm-mcp-lib's (helm-mcp-lib.deployment). The chart adds
 skill-manager's arguments and the files they name: the skills GitHub App's
-private key, the token exchange client and its CA, and the own grant's App
-client secret; and the skills App's IDs or the static GitHub token as env.
+private key, the token exchange client and its CA, the own grant's App client
+secret, and the client secrets and CAs of gitHosts; and the skills App's IDs or the static GitHub token as env.
 */}}
 {{- $githubExchange := include "skill-manager.githubTokenExchange" . }}
 {{- $githubOAuthClient := include "skill-manager.githubOAuthClient" . }}
 {{- $oauth := include "helm-mcp-lib.oauth.values" . | fromJson }}
 {{- $mcp := include "helm-mcp-lib.mcp.values" . | fromJson }}
 {{- $service := include "helm-mcp-lib.service.values" . | fromJson }}
-{{- $args := include "skill-manager.args" (dict "root" . "oauth" $oauth "mcp" $mcp "service" $service "githubExchange" $githubExchange "githubOAuthClient" $githubOAuthClient) | fromYamlArray }}
+{{- $args := include "skill-manager.args" (dict "root" . "oauth" $oauth "mcp" $mcp "service" $service "githubExchange" $githubExchange "githubOAuthClient" $githubOAuthClient "gitHosts" (include "skill-manager.gitHosts" .)) | fromYamlArray }}
 {{- $env := list }}
 {{- $volumeMounts := list }}
 {{- $volumes := list }}
@@ -38,5 +38,9 @@ client secret; and the skills App's IDs or the static GitHub token as env.
 {{- end -}}
 {{- $volumeMounts = append $volumeMounts (dict "name" "github-oauth-client" "mountPath" "/etc/skill-manager/github-oauth-client" "readOnly" true) }}
 {{- $volumes = append $volumes (dict "name" "github-oauth-client" "secret" (dict "secretName" $reference.name "defaultMode" 0440 "items" (list (dict "key" (required "githubOAuth.clientSecretRef.key is required" $reference.key) "path" "client-secret")))) }}
+{{- end }}
+{{- with include "skill-manager.gitHosts.volumeSources" . | fromJsonArray }}
+{{- $volumeMounts = append $volumeMounts (dict "name" "git-hosts" "mountPath" "/etc/skill-manager/git-hosts" "readOnly" true) }}
+{{- $volumes = append $volumes (dict "name" "git-hosts" "projected" (dict "defaultMode" 0440 "sources" .)) }}
 {{- end }}
 {{ include "helm-mcp-lib.deployment" (dict "ctx" . "args" $args "env" $env "volumeMounts" $volumeMounts "volumes" $volumes) }}

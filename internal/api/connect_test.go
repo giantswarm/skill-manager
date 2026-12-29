@@ -15,6 +15,7 @@ import (
 
 	"github.com/giantswarm/skill-manager/internal/catalog"
 	"github.com/giantswarm/skill-manager/internal/catalog/catalogtest"
+	"github.com/giantswarm/skill-manager/internal/skills"
 )
 
 const connectURL = "https://skill-manager.example/connect/github?link=sealed"
@@ -49,10 +50,10 @@ type connectGrant struct {
 	accepted bool
 }
 
-func (g *connectGrant) grant() catalog.GitHubGrant {
-	return catalog.GitHubGrant{App: "skills-app", Token: func(ctx context.Context) (catalog.UserAccessToken, error) {
+func (g *connectGrant) grant() catalog.Grant {
+	return catalog.Grant{App: "skills-app", Token: func(ctx context.Context) (catalog.UserAccessToken, error) {
 		g.calls++
-		g.accepted = catalog.ConnectAccepted(ctx)
+		g.accepted = catalog.ConnectAccepted(ctx, skills.GitHub.Name)
 		if !g.saved {
 			return catalog.UserAccessToken{}, &catalog.ErrGrantRequired{App: "skills-app", Reason: "connect GitHub", ConnectURL: connectURL}
 		}
@@ -115,13 +116,13 @@ func TestMissingGrantIsAURLElicitationOfTheConnectURL(t *testing.T) {
 	require.Nil(t, first["error"], first)
 	result := first["result"].(map[string]any)
 	require.Equal(t, "input_required", result["resultType"])
-	request := result["inputRequests"].(map[string]any)[connectInputKey].(map[string]any)["params"].(map[string]any)
+	request := result["inputRequests"].(map[string]any)[connectInputKey(skills.GitHub)].(map[string]any)["params"].(map[string]any)
 	require.Equal(t, "url", request["mode"])
 	require.Equal(t, connectURL, request["url"])
 	require.False(t, grant.accepted)
 
 	retry := modernMeta(true)
-	retry["inputResponses"] = map[string]any{connectInputKey: map[string]any{"action": "accept"}}
+	retry["inputResponses"] = map[string]any{connectInputKey(skills.GitHub): map[string]any{"action": "accept"}}
 	retry["requestState"] = result["requestState"]
 	grant.saved = true
 	answer := send(t, svc, elicitor, privateResolve(retry))
@@ -137,7 +138,7 @@ func TestDeclinedConnectEndsTheCall(t *testing.T) {
 			svc, elicitor := privateService(grant), newElicitor(t)
 			first := send(t, svc, elicitor, privateResolve(modernMeta(true)))
 			retry := modernMeta(true)
-			retry["inputResponses"] = map[string]any{connectInputKey: map[string]any{"action": action}}
+			retry["inputResponses"] = map[string]any{connectInputKey(skills.GitHub): map[string]any{"action": action}}
 			retry["requestState"] = first["result"].(map[string]any)["requestState"]
 			calls := grant.calls
 

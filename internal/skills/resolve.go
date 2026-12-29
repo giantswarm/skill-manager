@@ -38,6 +38,7 @@ var (
 // composer's path to immutable sources and the migration's.
 type Resolver struct {
 	gh       *github
+	hosts    hosts
 	registry *oci.Registry
 
 	access *lru.Cache[string, accessEntry]
@@ -68,17 +69,34 @@ func NewResolver(apiURL string, tokens TokenSource, client *http.Client, registr
 	if registry == nil {
 		registry = oci.NewRegistry(nil, nil)
 	}
-	return &Resolver{gh: newGitHub(apiURL, tokens, client), registry: registry,
+	gh := newGitHub(apiURL, tokens, client)
+	return &Resolver{gh: gh, hosts: newHosts(gh, nil), registry: registry,
 		access: lru.New[string, accessEntry](resolverCacheMax), meta: lru.New[string, metaEntry](resolverCacheMax)}
 }
 
-// repository is the repository's metadata, reused for metaTTL.
-func (r *Resolver) repository(ctx context.Context, owner, repo string) (repoMeta, error) {
-	key := strings.ToLower(owner + "/" + repo)
+// WithGitLab lets the resolver pin repositories of these GitLab instances too.
+func (r *Resolver) WithGitLab(instances []*GitLab) *Resolver {
+	r.hosts = newHosts(r.gh, instances)
+	return r
+}
+
+// find is the repository repoURL names; ErrUnresolvable when it is on no
+// configured host.
+func (r *Resolver) find(repoURL string) (gitRepo, error) {
+	repo, err := r.hosts.find(repoURL)
+	if err != nil {
+		return gitRepo{}, fmt.Errorf("%w: %v", ErrUnresolvable, err)
+	}
+	return repo, nil
+}
+
+// repository is the metadata of repo, reused for metaTTL.
+func (r *Resolver) repository(ctx context.Context, repo gitRepo) (repoMeta, error) {
+	key := repo.key()
 	if e, ok := r.meta.Get(key); ok && time.Now().Before(e.until) {
 		return e.meta, nil
 	}
-	m, err := r.gh.repository(ctx, owner, repo)
+	m, err := repo.host.shared.repository(ctx, repo.owner, repo.name)
 	if err != nil {
 		return repoMeta{}, err
 	}
@@ -98,16 +116,19 @@ type accessEntry struct {
 // readable by everyone, and a private one only through RequireReadableAs,
 // with the user's own token.
 func (r *Resolver) RequireReadable(ctx context.Context, repoURL string) error {
-	owner, repo, err := parseRepoURL(repoURL)
+	repo, err := r.find(repoURL)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrUnresolvable, err)
+		return err
 	}
-	key := strings.ToLower(owner + "/" + repo)
+	key := repo.key()
 	e, ok := r.access.Get(key)
 	if ok && time.Now().Before(e.until) {
-		return e.err
+		if e.err != nil {
+			return refusal(repo, repoURL)
+		}
+		return nil
 	}
-	err = r.readable(ctx, repoURL, owner, repo)
+	err = r.readable(ctx, repoURL, repo)
 	if err != nil && !errors.Is(err, ErrNotReadable) {
 		return err // a failed lookup is not cached
 	}
@@ -115,20 +136,36 @@ func (r *Resolver) RequireReadable(ctx context.Context, repoURL string) error {
 	return err
 }
 
-func (r *Resolver) readable(ctx context.Context, repoURL, owner, repo string) error {
-	meta, err := r.repository(ctx, owner, repo)
+func (r *Resolver) readable(ctx context.Context, repoURL string, repo gitRepo) error {
+	meta, err := r.repository(ctx, repo)
 	if err != nil {
-		return r.unresolvable(ctx, repoURL, "the visibility", err)
+		return unresolvable(ctx, repo.host.shared, repoURL, "the visibility", err)
 	}
 	if meta.Private {
-		return fmt.Errorf("%w: %s is private: skill-manager checks it with your GitHub grant (github.tokenExchange)", ErrNotReadable, repoURL)
+		return refusal(repo, repoURL)
 	}
 	return nil
 }
 
-// ErrUserAccessTokenRefused marks a user's GitHub access token GitHub does not
+// refusal is RequireReadable's answer for a repository the public cannot
+// read. It is worded for the call it answers: a cached refusal in the spelling
+// of whoever asked first would tell that someone knows the repository.
+func refusal(repo gitRepo, repoURL string) error {
+	if repo.host.gitlab != nil {
+		return notReadable(repo)
+	}
+	return fmt.Errorf("%w: %s is private: skill-manager checks it with your GitHub grant (github.tokenExchange)", ErrNotReadable, repoURL)
+}
+
+// notReadable is the one answer for a GitLab project the public cannot read
+// and for one that does not exist.
+func notReadable(r gitRepo) error {
+	return fmt.Errorf("%w: %s does not exist or is not public", ErrNotReadable, r.url())
+}
+
+// ErrUserAccessTokenRefused marks a user's access token its host does not
 // accept (401): their grant is gone or expired.
-var ErrUserAccessTokenRefused = errors.New("GitHub refused the user access token")
+var ErrUserAccessTokenRefused = errors.New("the Git host refused the user access token")
 
 // RequireReadableAs refuses repoURL unless GitHub lets the holder of
 // userAccessToken, the user's access token of skill-manager's GitHub App, read it.
@@ -137,28 +174,33 @@ var ErrUserAccessTokenRefused = errors.New("GitHub refused the user access token
 // private one is readable when GET /repos/{owner}/{repo} as the user
 // answers 200; 404 and 403 are not readable. A refusal is reused for
 // accessTTL per token; access is asked each call, so a revoked grant or lost
-// access shows on the next call.
+// access shows on the next call. On a GitLab host the token is asked for the
+// repository's own content, and a refusal is not cached.
 func (r *Resolver) RequireReadableAs(ctx context.Context, repoURL, userAccessToken string) error {
-	owner, repo, err := parseRepoURL(repoURL)
+	repo, err := r.find(repoURL)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrUnresolvable, err)
+		return err
 	}
-	meta, err := r.repository(ctx, owner, repo)
+	meta, err := r.repository(ctx, repo)
 	if err != nil {
-		return r.unresolvable(ctx, repoURL, "the visibility", err)
+		return unresolvable(ctx, repo.host.shared, repoURL, "the visibility", err)
 	}
 	if !meta.Private {
 		return nil
+	}
+	if repo.readAsUser(meta) {
+		_, _, err := repo.host.gitlab.open(ctx, repo, userAccessToken)
+		return err
 	}
 	if userAccessToken == "" {
 		return fmt.Errorf("%w: you cannot read %s: it is private and skill-manager has no GitHub grant of yours", ErrNotReadable, repoURL)
 	}
 	sum := sha256.Sum256([]byte(userAccessToken))
-	key := "token:" + hex.EncodeToString(sum[:]) + " " + strings.ToLower(owner+"/"+repo)
+	key := "token:" + hex.EncodeToString(sum[:]) + " " + repo.key()
 	if e, ok := r.access.Get(key); ok && time.Now().Before(e.until) {
 		return e.err
 	}
-	err = r.gh.readableBy(ctx, owner, repo, userAccessToken)
+	err = r.gh.readableBy(ctx, repo.owner, repo.name, userAccessToken)
 	var api *apiError
 	switch {
 	case err == nil:
@@ -179,21 +221,28 @@ func (r *Resolver) RequireReadableAs(ctx context.Context, repoURL, userAccessTok
 // exist. A repository that cannot be read — private without a token, or
 // missing — is ErrUnresolvable naming it.
 func (r *Resolver) GitHead(ctx context.Context, repoURL, ref string) (string, error) {
-	owner, repo, err := parseRepoURL(repoURL)
+	repo, err := r.find(repoURL)
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrUnresolvable, err)
+		return "", err
 	}
 	var meta *repoMeta
 	if ref == "" {
-		m, err := r.repository(ctx, owner, repo)
+		m, err := r.repository(ctx, repo)
 		if err != nil {
-			return "", r.unresolvable(ctx, repoURL, "its default branch", err)
+			return "", unresolvable(ctx, repo.host.shared, repoURL, "its default branch", err)
 		}
-		meta, ref = &m, m.DefaultBranch
+		meta = &m
 	}
-	sha, err := r.gh.head(ctx, owner, repo, ref, meta)
+	return gitHead(ctx, repo.host.shared, repo, repoURL, ref, meta)
+}
+
+func gitHead(ctx context.Context, f forge, repo gitRepo, repoURL, ref string, meta *repoMeta) (string, error) {
+	if ref == "" {
+		ref = meta.DefaultBranch
+	}
+	sha, err := resolve(ctx, f, repo, ref, meta)
 	if err != nil {
-		return "", r.unresolvable(ctx, repoURL, "ref "+ref, err)
+		return "", unresolvable(ctx, f, repoURL, "ref "+ref, err)
 	}
 	return sha, nil
 }
@@ -203,20 +252,23 @@ func (r *Resolver) GitHead(ctx context.Context, repoURL, ref string) (string, er
 // plugin.json, the rule kagent's plugin materializer applies. A plugin with
 // neither manifest is not Claude-format.
 func (r *Resolver) ClaudeFormatPlugin(ctx context.Context, repoURL, commit, path string) (bool, error) {
-	owner, repo, err := parseRepoURL(repoURL)
+	repo, err := r.find(repoURL)
 	if err != nil {
-		return false, fmt.Errorf("%w: %v", ErrUnresolvable, err)
+		return false, err
 	}
+	return claudeFormatPlugin(ctx, repo.host.shared, repo, repoURL, commit, path)
+}
+
+func claudeFormatPlugin(ctx context.Context, f forge, repo gitRepo, repoURL, commit, path string) (bool, error) {
 	for _, manifest := range []string{agentPluginsManifest, claudeManifest} {
-		_, err := r.gh.raw(ctx, owner, repo, joinPluginPath(path, manifest), commit)
-		var api *apiError
+		_, err := f.raw(ctx, repo.owner, repo.name, joinPluginPath(path, manifest), commit)
 		switch {
 		case err == nil:
 			return manifest == claudeManifest, nil
-		case errors.As(err, &api) && api.status == http.StatusNotFound:
+		case answered(err, http.StatusNotFound):
 			continue
 		default:
-			return false, r.unresolvable(ctx, repoURL, "the plugin manifest at "+commit, err)
+			return false, unresolvable(ctx, f, repoURL, "the plugin manifest at "+commit, err)
 		}
 	}
 	return false, nil
@@ -226,29 +278,37 @@ func (r *Resolver) ClaudeFormatPlugin(ctx context.Context, repoURL, commit, path
 // commit, without transferring it; "" is the repository root, which always
 // exists.
 func (r *Resolver) PathExists(ctx context.Context, repoURL, commit, path string) (bool, error) {
-	owner, repo, err := parseRepoURL(repoURL)
+	repo, err := r.find(repoURL)
 	if err != nil {
-		return false, fmt.Errorf("%w: %v", ErrUnresolvable, err)
+		return false, err
 	}
+	return pathExists(ctx, repo.host.shared, repo, repoURL, commit, path)
+}
+
+func pathExists(ctx context.Context, f forge, repo gitRepo, repoURL, commit, path string) (bool, error) {
 	path = strings.Trim(path, "/")
 	if path == "" {
 		return true, nil
 	}
-	ok, err := r.gh.exists(ctx, owner, repo, path, commit)
+	ok, err := f.exists(ctx, repo.owner, repo.name, path, commit)
 	if err != nil {
-		return false, r.unresolvable(ctx, repoURL, "path "+path+" at "+commit, err)
+		return false, unresolvable(ctx, f, repoURL, "path "+path+" at "+commit, err)
 	}
 	return ok, nil
 }
 
 // CommitExists refuses a commit repoURL does not have (ErrNotFound).
 func (r *Resolver) CommitExists(ctx context.Context, repoURL, commit string) error {
-	owner, repo, err := parseRepoURL(repoURL)
+	repo, err := r.find(repoURL)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrUnresolvable, err)
+		return err
 	}
-	if _, err := r.gh.headCommit(ctx, owner, repo, commit); err != nil {
-		return r.unresolvable(ctx, repoURL, "commit "+commit, err)
+	return commitExists(ctx, repo.host.shared, repo, repoURL, commit)
+}
+
+func commitExists(ctx context.Context, f forge, repo gitRepo, repoURL, commit string) error {
+	if _, err := f.headCommit(ctx, repo.owner, repo.name, commit); err != nil {
+		return unresolvable(ctx, f, repoURL, "commit "+commit, err)
 	}
 	return nil
 }
@@ -261,19 +321,15 @@ func joinPluginPath(dir, file string) string {
 	return dir + "/" + file
 }
 
-// unresolvable explains a failed GitHub lookup: a 404 is a private or missing
+// unresolvable explains a failed lookup: a 404 is a private or missing
 // repository, which without a token cannot be told apart, and a 422 a ref
 // GitHub does not know; both are ErrNotFound, every other failure
 // ErrUpstream.
-func (r *Resolver) unresolvable(ctx context.Context, repoURL, what string, err error) error {
-	var api *apiError
+func unresolvable(ctx context.Context, f forge, repoURL, what string, err error) error {
 	switch {
-	case errors.As(err, &api) && api.status == http.StatusNotFound:
-		if token, _ := r.gh.tokens.Token(ctx); token == "" {
-			return fmt.Errorf("%w: %w: %s of %s could not be resolved: GitHub answered 404 without a token — the repository is private or does not exist; a private skill repository needs the skills GitHub App installed on it (or a GITHUB_TOKEN that can read it)", ErrUnresolvable, ErrNotFound, what, repoURL)
-		}
-		return fmt.Errorf("%w: %w: %s of %s could not be resolved: GitHub answered 404 — the repository does not exist, the ref is unknown, or the skills GitHub App is not installed on it", ErrUnresolvable, ErrNotFound, what, repoURL)
-	case errors.As(err, &api) && api.status == http.StatusUnprocessableEntity:
+	case answered(err, http.StatusNotFound):
+		return fmt.Errorf("%w: %w: %s of %s could not be resolved: %s", ErrUnresolvable, ErrNotFound, what, repoURL, f.missing(ctx))
+	case answered(err, http.StatusUnprocessableEntity):
 		return fmt.Errorf("%w: %w: %s of %s could not be resolved: %v", ErrUnresolvable, ErrNotFound, what, repoURL, err)
 	}
 	return fmt.Errorf("%w: %w: %s of %s could not be resolved: %v", ErrUnresolvable, ErrUpstream, what, repoURL, err)

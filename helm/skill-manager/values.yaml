@@ -2,13 +2,33 @@
 # HTTPRoute, ServiceMonitor, muster registration and NetworkPolicy values, and
 # their schemas, come from helm-mcp-lib.
 
-# -- The skill sources: each a github.com repository URL or `{url, ref,
-# path, readOnly}`. `ref` is a branch, tag or commit (empty: the default
+# -- The skill sources: each the URL of a github.com repository or of a
+# project on a host of `gitHosts`, or `{url, ref, path, readOnly}`. `ref` is a branch, tag or commit (empty: the default
 # branch): what discovery reads and what a skill of the source without its
 # own ref pins. `path` is the directory scanned (empty: the whole
 # repository). `readOnly` is reported, not enforced. A repository given twice
 # needs paths that do not contain each other.
-sources: []  # @schema item: [string, object]; itemRequired: [url]; itemProperties: {url: {type: string, pattern: "^https://github\\.com/[^/]+/[^/]+$"}, ref: {type: string}, path: {type: string}, readOnly: {type: boolean}}
+sources: []  # @schema item: [string, object]; itemRequired: [url]; itemProperties: {url: {type: string, pattern: "^https://[^/?#]+(/[^/?#]+){2,}$"}, ref: {type: string}, path: {type: string}, readOnly: {type: boolean}}
+
+# -- The Git hosts skill sources may live on besides github.com, which
+# `github` configures. Each has a unique `name`, a `type` (`gitlab`: a
+# self-managed GitLab or gitlab.com), its web `url` with port and base path,
+# and the block of its type. Public projects are read without a credential.
+# Internal and private ones, in groups of any depth, are read with each
+# person's own grant of the OAuth application `gitlab.oauth.client`: `id`, and
+# `secretKeyRef` naming its Secret in the release namespace (`key` defaults to
+# `clientSecret`). A person without a grant is asked, with a URL mode
+# elicitation, to sign in to the host at `<oauth issuer>/connect/<name>`.
+# Create the application as confidential, with the scope `read_api` and the
+# redirect URI `<oauth issuer>/connect/<name>/callback`. It needs
+# `oauth.enabled`, `oauth.authorizationServer.enabled` and one replica, and
+# the grants are kept like those of `github.oauth.client`. `caSecretRef`
+# (`key` defaults to `ca.crt`) adds a private CA. A host whose `url` changes to
+# another instance needs a new `name`: a grant belongs to the name. For
+# example `[{name: corp, type: gitlab, url: "https://gitlab.example.com:9443",
+# caSecretRef: {name: corp-ca}, gitlab: {oauth: {client: {id: "0a1b",
+# secretKeyRef: {name: skill-manager-gitlab}}}}}]`.
+gitHosts: []  # @schema item: object; itemRequired: [name, type, url]; itemProperties: {name: {type: string, pattern: "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"}, type: {type: string, enum: [gitlab]}, url: {type: string, pattern: "^https://[^/?#@]+(/[^/?#]+)*/?$"}, caSecretRef: {type: object, additionalProperties: false, required: [name], properties: {name: {type: string, minLength: 1}, key: {type: string, minLength: 1}}}, gitlab: {type: object, additionalProperties: false, properties: {oauth: {type: object, additionalProperties: false, properties: {client: {type: object, additionalProperties: false, required: [id, secretKeyRef], properties: {id: {type: string, minLength: 1}, secretKeyRef: {type: object, additionalProperties: false, required: [name], properties: {name: {type: string, minLength: 1}, key: {type: string, minLength: 1}}}}}}}}}}
 
 # GitHub App user authorization.
 githubOAuth:
@@ -178,8 +198,8 @@ muster:  # @schema hidden: true
 # the release namespace on the `http` port, alloy-metrics on `metrics`.
 # Egress: 443 everywhere, for GitHub, the OCI registries and an external
 # Dex. The chart adds egress to Dex's own port from the OpenID Provider's
-# issuer with `oauth.enabled`, and to the OTLP collector from
-# `observability.otel.endpoint`: the Service's namespace for an in-cluster
+# issuer with `oauth.enabled`, to the hosts of `gitHosts` from their `url`,
+# and to the OTLP collector from `observability.otel.endpoint`: the Service's namespace for an in-cluster
 # `<svc>.<namespace>.svc` host, every address otherwise.
 networkPolicy:  # @schema hidden: true
   enabled: true

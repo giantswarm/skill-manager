@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/giantswarm/mcp-oauth/providers"
@@ -11,26 +12,35 @@ import (
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
 	"github.com/giantswarm/skill-manager/internal/catalog"
+	"github.com/giantswarm/skill-manager/internal/skills"
 )
 
-// URLElicitor asks a tool's user to open skill-manager's GitHub connect URL.
+// URLElicitor asks a tool's user to open skill-manager's connect URL of a Git
+// host.
 type URLElicitor = urlelicitationmcpgo.Elicitor[*providers.UserInfo]
 
-const connectInputKey = "github-connect"
+// connectInputKey is the key a host's connect URL is asked for and answered
+// under.
+func connectInputKey(host skills.Host) string { return host.Name + "-connect" }
 
-func connectGitHub(elicitor *URLElicitor) mcpserver.ToolHandlerMiddleware {
-	middleware := urlelicitationmcpgo.URLElicitationRequiredMiddleware(elicitor, connectInputKey, handler.UserInfoFromContext,
+// connect answers a call that misses the user's grant at host with a URL
+// elicitation of its connect URL. A grant missing at another host is that
+// host's middleware's.
+func connect(elicitor *URLElicitor, host skills.Host) mcpserver.ToolHandlerMiddleware {
+	key := connectInputKey(host)
+	message := fmt.Sprintf("Connect %s to let skill-manager read the private skill repository as you.", host.DisplayName)
+	middleware := urlelicitationmcpgo.URLElicitationRequiredMiddleware(elicitor, key, handler.UserInfoFromContext,
 		func(err error) (string, string, bool) {
 			required, ok := errors.AsType[*catalog.ErrGrantRequired](err)
-			if !ok {
+			if !ok || required.Host != host.Name {
 				return "", "", false
 			}
-			return "Connect GitHub to let skill-manager read the private skill repository as you.", required.ConnectURL, true
+			return message, required.ConnectURL, true
 		})
 	return func(next mcpserver.ToolHandlerFunc) mcpserver.ToolHandlerFunc {
 		return middleware(func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			if answer, ok := urlelicitationmcpgo.ElicitationResultFromContext(ctx); ok && answer.Key == connectInputKey {
-				ctx = catalog.ContextWithConnectAccepted(ctx)
+			if answer, ok := urlelicitationmcpgo.ElicitationResultFromContext(ctx); ok && answer.Key == key {
+				ctx = catalog.ContextWithConnectAccepted(ctx, host.Name)
 			}
 			return next(ctx, request)
 		})

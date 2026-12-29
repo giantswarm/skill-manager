@@ -218,3 +218,17 @@ func (l Lister) SkillFile(ctx context.Context, repoURL, commit, dir, file string
 	text := "---\nname: x\n---\n"
 	return &skills.FileContent{File: skills.File{Path: file}, Content: &text}, nil
 }
+
+// Host is GitHub for every github.com URL, none for any other.
+func (l Lister) Host(repoURL string) skills.Host {
+	if strings.HasPrefix(repoURL, "https://github.com/") {
+		return skills.GitHub
+	}
+	return skills.Host{}
+}
+
+// CloneURL is repoURL, as for a github.com repository.
+func (Lister) CloneURL(repoURL string) string { return repoURL }
+
+// Open is nil: the fake holds no GitLab project.
+func (l Lister) Open(context.Context, string, string) (*skills.Access, error) { return nil, nil }

@@ -249,8 +249,8 @@ type grantUser struct {
 	refused func(context.Context) error
 }
 
-func (g *grantUser) grant() GitHubGrant {
-	return GitHubGrant{App: "skill-manager-app", Token: func(context.Context) (UserAccessToken, error) {
+func (g *grantUser) grant() Grant {
+	return Grant{App: "skill-manager-app", Token: func(context.Context) (UserAccessToken, error) {
 		g.calls++
 		if g.token == "" {
 			return UserAccessToken{}, &ErrGrantRequired{App: "skill-manager-app", Reason: "grant it"}
