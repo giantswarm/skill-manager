@@ -15,8 +15,8 @@ github.com/felixge/httpsnoop v1.1.0 h1:3YtUj32ZZkqZtt3sZZsClsymw/QDuVfpNhoA31zeO
 github.com/felixge/httpsnoop v1.1.0/go.mod h1:Zqxgdd+1Rkcz8euOqdr7lqgCRJztwr5hp9vDSi5UZCE=
 github.com/frankban/quicktest v1.14.6 h1:7Xjx+VpznH+oBnejlPUj8oUpdxnVs4f8XU8WnHkI4W8=
 github.com/frankban/quicktest v1.14.6/go.mod h1:4ptaffx2x8+WTWXmUCuVU6aPUX1/Mz7zb5vbUoiM6w0=
-github.com/giantswarm/gitops-commit v0.25.6-0.20261229141430-4b3a77c66ab0 h1:VRWC/8ZhajqlCkS7flSmi8Kpt6gFV86HI/4HgeeJcdY=
-github.com/giantswarm/gitops-commit v0.25.6-0.20261229141430-4b3a77c66ab0/go.mod h1:wcXsrfVDTlPRfdzksaTbC3HPgqWgcWnIwJvg9yKZJ/M=
+github.com/giantswarm/gitops-commit v0.25.6-0.20261229144102-edfc0f75fe64 h1:t0Yp064WuBnZz0rRr6b/IGFzVFrEm7OcDXfTlaeo6wc=
+github.com/giantswarm/gitops-commit v0.25.6-0.20261229144102-edfc0f75fe64/go.mod h1:i9VTZZ3b21vIDowSCN/PTxaA901ZOPlnww0VjxGaqgc=
 github.com/giantswarm/mcp-oauth v1.46.0-rc.1.0.20261229141653-58d94f6cb313 h1:TfaFSCocHoFjrhlWj3eWUs3JRCMIlq1+c/d5bmvK3MQ=
 github.com/giantswarm/mcp-oauth v1.46.0-rc.1.0.20261229141653-58d94f6cb313/go.mod h1:I2qgiUO2TM6otSIDR+0P5rnXlOhZ2ef9IlUH82C6eFY=
 github.com/giantswarm/mcp-toolkit v0.31.5 h1:Uj75NFQUOuZwIbVuK6QNV5+BjPVtWRvRLzWLmmQCiAg=
