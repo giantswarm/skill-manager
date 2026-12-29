@@ -65,7 +65,10 @@ func newFixture(t *testing.T, p *person, projects ...string) fixture {
 	instances := []*skills.GitLab{instance}
 	sources := make([]skills.Source, len(projects))
 	for i, path := range projects {
-		sources[i] = skills.Source{URL: gitlab.URL() + "/" + path}
+		// "<project>#<ref>:<path>" is a source of a part of a project.
+		path, at, _ := strings.Cut(path, "#")
+		ref, dir, _ := strings.Cut(at, ":")
+		sources[i] = skills.Source{URL: gitlab.URL() + "/" + path, Ref: ref, Path: dir}
 	}
 	svc := catalog.New(skills.New(skills.Config{Repositories: sources, GitLab: instances}, nil), skills.NewResolver("http://github.invalid", nil, nil, nil).WithGitLab(instances))
 	if p != nil {
@@ -210,6 +213,37 @@ func TestPersonWithoutAccessCannotTellAConfiguredProject(t *testing.T) {
 			assert.Nil(t, listing.Repositories[0].FetchedAt, "when it was read tells that somebody read it")
 		})
 	}
+}
+
+// Neither the number of answers nor the spelling of the URL tells that the
+// named project is configured, here twice and in another spelling.
+func TestNamedProjectIsAnsweredAsNamed(t *testing.T) {
+	for name, p := range map[string]*person{"connected, no member": {token: gitlabtest.Bob}, "not connected": {}, "no OAuth client": nil} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, p, private+"#main:skills", private+"#main:plugins")
+			for _, spell := range []func(string) string{
+				func(url string) string { return url },
+				func(url string) string { return url + ".git" },
+				func(url string) string { return strings.Replace(url, "platform/", "Platform/", 1) },
+			} {
+				named := func(project string) string {
+					url := spell(f.url(project))
+					listing, err := f.svc.List(t.Context(), url, true)
+					require.NoError(t, err)
+					require.Len(t, listing.Repositories, 1)
+					assert.Equal(t, url, listing.Repositories[0].RepoURL)
+					answer, err := json.Marshal(listing)
+					require.NoError(t, err)
+					return strings.ReplaceAll(string(answer), url, "<url>")
+				}
+				assert.Equal(t, named(missing), named(private))
+			}
+		})
+	}
+	f := newFixture(t, &person{token: gitlabtest.Alice}, private+"#main:skills", private+"#main:plugins")
+	listing, err := f.svc.List(t.Context(), f.url(private), false)
+	require.NoError(t, err)
+	assert.Len(t, listing.Repositories, 2, "a member sees both sources")
 }
 
 // A project the caller can read that no source holds is refused by name.

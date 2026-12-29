@@ -198,9 +198,10 @@ func (s *Service) List(ctx context.Context, source string, refresh bool) (*Listi
 	shown := make([]skills.Repository, len(res.Repositories))
 	hidden := make([]*withheldEntry, len(res.Repositories))
 	grants := s.callGrants()
+	named := source != "" && s.hidesUnknown(source)
 	var wg sync.WaitGroup
 	for i, repo := range res.Repositories {
-		wg.Go(func() { shown[i], hidden[i] = s.visible(ctx, repo, source != "", refresh, grants) })
+		wg.Go(func() { shown[i], hidden[i] = s.visible(ctx, repo, named, refresh, grants) })
 	}
 	wg.Wait()
 	out := &Listing{Result: skills.Result{Repositories: make([]skills.Repository, 0, len(shown))}, Withheld: withheldOf(hidden)}
@@ -209,7 +210,24 @@ func (s *Service) List(ctx context.Context, source string, refresh bool) (*Listi
 			out.Repositories = append(out.Repositories, repo)
 		}
 	}
+	if named && len(out.Repositories) == 0 {
+		return s.refusedSource(source, out.GrantRequired != nil), nil
+	}
 	return out, nil
+}
+
+// refusedSource answers for a GitLab project the user named and cannot read.
+// It is made of what they named alone: the number of configured sources, their
+// refs, paths and spelling, or when they were read would tell that the project
+// is configured, and so that it exists.
+func (s *Service) refusedSource(source string, connect bool) *Listing {
+	msg := source + " does not exist or you cannot read it"
+	if connect {
+		msg = fmt.Sprintf("%s does not exist or is not public; connect %s to see it if you can read it", source, s.skills.Host(source).DisplayName)
+	}
+	return &Listing{Result: skills.Result{Repositories: []skills.Repository{{
+		RepoURL: source, Private: true, Skills: []skills.Skill{}, Plugins: []skills.Plugin{}, Error: msg,
+	}}}}
 }
 
 // visible is repo as the user may see it. A private repository, and one
@@ -218,8 +236,8 @@ func (s *Service) List(ctx context.Context, source string, refresh bool) (*Listi
 // cannot read is listed here, with the user's own token. For a repository the
 // user named, not a configured one, a missing and an unreadable repository
 // get the same answer: the listing does not tell which private repositories
-// exist. A named GitLab project gets it whether it is configured or not,
-// since a configured one exists.
+// exist. A GitLab project the user named is always withheld, for List to
+// answer (refusedSource).
 func (s *Service) visible(ctx context.Context, repo skills.Repository, named, refresh bool, grants callGrants) (skills.Repository, *withheldEntry) {
 	if !repo.Private && repo.Error == "" {
 		return repo, nil
@@ -238,20 +256,12 @@ func (s *Service) visible(ctx context.Context, repo skills.Repository, named, re
 		return repo, nil
 	}
 	configured := s.configured(repo.RepoURL)
-	if named && s.hidesUnknown(repo.RepoURL) {
-		configured = false
-		repo = skills.Repository{RepoURL: repo.RepoURL, Private: true}
-	}
-	if configured && private {
+	if named || (configured && private) {
 		return skills.Repository{}, s.withheldFor(repo.RepoURL, err)
 	}
 	msg := err.Error()
 	if !configured {
 		msg = repo.RepoURL + " does not exist or you cannot read it"
-		if required, ok := errors.AsType[*ErrGrantRequired](err); ok && required.Host != skills.GitHub.Name {
-			// Said of every project the public cannot read, missing or not.
-			msg = fmt.Sprintf("%s does not exist or is not public; connect %s to see it if you can read it", repo.RepoURL, s.skills.Host(repo.RepoURL).DisplayName)
-		}
 	}
 	return skills.Repository{RepoURL: repo.RepoURL, Ref: repo.Ref, Path: repo.Path, ReadOnly: repo.ReadOnly, Private: repo.Private, Skills: []skills.Skill{}, Plugins: []skills.Plugin{}, Error: msg, FetchedAt: repo.FetchedAt}, nil
 }
