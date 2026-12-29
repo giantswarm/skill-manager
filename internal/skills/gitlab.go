@@ -246,10 +246,16 @@ func (g *gitlabForge) size(ctx context.Context, owner, repo, path, commit string
 }
 
 func (g *gitlabForge) exists(ctx context.Context, owner, repo, path, commit string) (bool, error) {
+	// The tree and the files are served for an annotated tag's own id too,
+	// which is no commit to pin.
+	if _, err := g.headCommit(ctx, owner, repo, commit); err != nil {
+		return false, err
+	}
 	project := gitforge.Repository{Owner: owner, Name: repo}
-	// A skill or a plugin is a directory: ask for one first.
-	_, err := g.reader.ListBlobs(ctx, project, commit, path, 1)
-	if errors.Is(err, gitforge.ErrFileNotFound) {
+	// A skill or a plugin is a directory: ask for one first. GitLab before
+	// 17.7 answers an empty list for a directory that does not exist.
+	list, err := g.reader.ListBlobs(ctx, project, commit, path, 1)
+	if errors.Is(err, gitforge.ErrFileNotFound) || (err == nil && len(list.Blobs) == 0 && !list.Truncated) {
 		_, err = g.reader.StatFile(ctx, project, commit, path)
 	}
 	err = g.answer(owner+"/"+repo+"@"+commit+":"+path, err)

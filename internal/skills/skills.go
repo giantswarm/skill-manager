@@ -432,7 +432,7 @@ func (d *Discoverer) read(ctx context.Context, src Source) (Repository, error) {
 	if err != nil {
 		return failed, err
 	}
-	repo, err := d.readAt(ctx, r.host.shared, r, src.Path, head)
+	repo, _, err := d.readAt(ctx, r.host.shared, r, src.Path, head)
 	if err != nil {
 		return failed, err
 	}
@@ -441,14 +441,15 @@ func (d *Discoverer) read(ctx context.Context, src Source) (Repository, error) {
 }
 
 // readAt reads the skills and plugins below dir of r at commit with f. A
-// listing that lost a SKILL.md to a failed read is Truncated.
-func (d *Discoverer) readAt(ctx context.Context, f forge, r gitRepo, dir, commit string) (Repository, error) {
+// listing that lost a SKILL.md to a failed read is Truncated, and lossy: the
+// next read may find what this one did not.
+func (d *Discoverer) readAt(ctx context.Context, f forge, r gitRepo, dir, commit string) (repo Repository, lossy bool, err error) {
 	canonical := r.url()
 	tree, err := f.tree(ctx, r.owner, r.name, commit, dir)
 	if err != nil {
-		return Repository{}, err
+		return Repository{}, false, err
 	}
-	repo := Repository{RepoURL: canonical, Path: dir, Commit: commit, Skills: []Skill{}, Truncated: tree.Truncated}
+	repo = Repository{RepoURL: canonical, Path: dir, Commit: commit, Skills: []Skill{}, Truncated: tree.Truncated}
 	if tree.Truncated {
 		d.log.Warn("skill repository tree truncated: some skills are missing from the listing; give the source a path to narrow it", "repository", canonical, "path", dir, "commit", commit)
 	}
@@ -484,7 +485,7 @@ func (d *Discoverer) readAt(ctx context.Context, f forge, r gitRepo, dir, commit
 	for i, path := range paths {
 		if errs[i] != nil {
 			d.log.Warn("skipping unreadable SKILL.md", "repository", canonical, "path", path, "error", errs[i])
-			repo.Truncated = true
+			repo.Truncated, lossy = true, true
 			continue
 		}
 		content := contents[i]
@@ -505,7 +506,7 @@ func (d *Discoverer) readAt(ctx context.Context, f forge, r gitRepo, dir, commit
 		return repo.Skills[i].Name < repo.Skills[j].Name
 	})
 	repo.Plugins = pluginsOf(files, repo.Skills, r.name)
-	return repo, nil
+	return repo, lossy, nil
 }
 
 // frontmatter parses the YAML block between the leading `---` lines; nil

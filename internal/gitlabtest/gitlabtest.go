@@ -69,6 +69,9 @@ type Request struct {
 type Server struct {
 	// Projects by full path.
 	Projects map[string]*Project
+	// EmptyTrees answers an empty list for a directory that does not exist,
+	// as GitLab before 17.7 does.
+	EmptyTrees bool
 
 	server   *httptest.Server
 	mu       sync.Mutex
@@ -155,7 +158,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case project.CodeHidden && !member:
 		refuse(w, http.StatusForbidden)
 	case segments[2] == "repository" && len(segments) > 3:
-		project.serve(w, r, segments[3:])
+		project.serve(w, r, segments[3:], s.EmptyTrees)
 	default:
 		refuse(w, http.StatusNotFound)
 	}
@@ -178,7 +181,7 @@ func (s *Server) visible(name, token string) (*Project, bool) {
 
 func (p *Project) defaultBranch() string { return cmp.Or(p.DefaultBranch, "main") }
 
-func (p *Project) serve(w http.ResponseWriter, r *http.Request, segments []string) {
+func (p *Project) serve(w http.ResponseWriter, r *http.Request, segments []string, emptyTrees bool) {
 	switch {
 	case segments[0] == "commits" && len(segments) == 2:
 		commit := p.commit(unescape(segments[1]))
@@ -188,7 +191,7 @@ func (p *Project) serve(w http.ResponseWriter, r *http.Request, segments []strin
 		}
 		writeJSON(w, map[string]any{"id": commit})
 	case segments[0] == "tree":
-		p.tree(w, r)
+		p.tree(w, r, emptyTrees)
 	case segments[0] == "files" && len(segments) >= 2:
 		content, ok := p.Commits[p.commit(r.URL.Query().Get("ref"))][unescape(segments[1])]
 		switch {
@@ -219,7 +222,7 @@ func (p *Project) commit(ref string) string {
 
 // tree answers a page of the recursive tree, directories included, with the
 // next page's Link.
-func (p *Project) tree(w http.ResponseWriter, r *http.Request) {
+func (p *Project) tree(w http.ResponseWriter, r *http.Request, emptyTrees bool) {
 	q := r.URL.Query()
 	type entry struct {
 		ID   string `json:"id"`
@@ -239,7 +242,7 @@ func (p *Project) tree(w http.ResponseWriter, r *http.Request) {
 			entries = append(entries, entry{ID: BlobID(parent), Type: "tree", Path: parent})
 		}
 	}
-	if len(entries) == 0 {
+	if len(entries) == 0 && (!emptyTrees || p.commit(q.Get("ref")) == "") {
 		refuse(w, http.StatusNotFound)
 		return
 	}

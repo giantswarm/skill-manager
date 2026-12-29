@@ -103,7 +103,13 @@ func (a *Access) List(ctx context.Context, src Source, refresh bool) Repository 
 		return failed(err)
 	}
 	key := contentKey(a.repo, commit, src.Path)
+	// A listing that lost files to the user's own failed reads (their rate
+	// limit, a grant that ended meanwhile) is theirs alone.
+	own := "user " + a.user + " " + key
 	e, ok := a.d.opened.Get(key)
+	if !ok {
+		e, ok = a.d.opened.Get(own)
+	}
 	if ok && e.repo.Truncated {
 		ok = now.Before(e.expires) && (!refresh || now.Sub(*e.repo.FetchedAt) < minRefresh)
 	}
@@ -113,14 +119,18 @@ func (a *Access) List(ctx context.Context, src Source, refresh bool) Repository 
 		v, err, _ := a.d.reads.Do("opened "+key+" "+a.user, func() (any, error) {
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), readTimeout)
 			defer cancel()
-			repo, err := a.d.readAt(ctx, a.forge, a.repo, src.Path, commit)
+			repo, lossy, err := a.d.readAt(ctx, a.forge, a.repo, src.Path, commit)
 			if err != nil {
 				return openedEntry{}, err
 			}
 			read := time.Now()
 			repo.Private, repo.FetchedAt = true, &read
 			e := openedEntry{repo: repo, expires: read.Add(a.d.cfg.CacheTTL)}
-			a.d.opened.Add(key, e)
+			if lossy {
+				a.d.opened.Add(own, e)
+			} else {
+				a.d.opened.Add(key, e)
+			}
 			return e, nil
 		})
 		if err != nil {

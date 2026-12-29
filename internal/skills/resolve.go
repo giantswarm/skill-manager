@@ -123,7 +123,10 @@ func (r *Resolver) RequireReadable(ctx context.Context, repoURL string) error {
 	key := repo.key()
 	e, ok := r.access.Get(key)
 	if ok && time.Now().Before(e.until) {
-		return e.err
+		if e.err != nil {
+			return refusal(repo, repoURL)
+		}
+		return nil
 	}
 	err = r.readable(ctx, repoURL, repo)
 	if err != nil && !errors.Is(err, ErrNotReadable) {
@@ -138,13 +141,20 @@ func (r *Resolver) readable(ctx context.Context, repoURL string, repo gitRepo) e
 	if err != nil {
 		return unresolvable(ctx, repo.host.shared, repoURL, "the visibility", err)
 	}
-	if repo.readAsUser(meta) {
-		return notReadable(repo)
-	}
 	if meta.Private {
-		return fmt.Errorf("%w: %s is private: skill-manager checks it with your GitHub grant (github.tokenExchange)", ErrNotReadable, repoURL)
+		return refusal(repo, repoURL)
 	}
 	return nil
+}
+
+// refusal is RequireReadable's answer for a repository the public cannot
+// read. It is worded for the call it answers: a cached refusal in the spelling
+// of whoever asked first would tell that someone knows the repository.
+func refusal(repo gitRepo, repoURL string) error {
+	if repo.host.gitlab != nil {
+		return notReadable(repo)
+	}
+	return fmt.Errorf("%w: %s is private: skill-manager checks it with your GitHub grant (github.tokenExchange)", ErrNotReadable, repoURL)
 }
 
 // notReadable is the one answer for a GitLab project the public cannot read

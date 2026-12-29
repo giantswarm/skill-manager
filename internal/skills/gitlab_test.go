@@ -216,6 +216,8 @@ func requireGitLabPins(t *testing.T, r gitPins, url string) {
 		require.NoError(t, err, path)
 		assert.Equal(t, want, got, "path %q", path)
 	}
+	_, err = r.PathExists(ctx, url, gitLabTagObject, "skills")
+	require.ErrorIs(t, err, ErrNotFound, "a tag object is no commit, with a path neither")
 	for path, want := range map[string]bool{"plugins/ops": true, "plugins/pack": false, "skills": false} {
 		got, err := r.ClaudeFormatPlugin(ctx, url, gitLabHead, path)
 		require.NoError(t, err, path)
@@ -284,6 +286,13 @@ func TestGitLabProjectThePublicCannotReadIsNotTold(t *testing.T) {
 		repo := res.Repositories[0]
 		repo.FetchedAt = nil
 		assert.Equal(t, Repository{RepoURL: url, Private: true, Skills: []Skill{}, Plugins: []Plugin{}}, repo, project)
+	}
+
+	// The answers above are cached: another spelling gets its own back, as it
+	// does for a project that does not exist.
+	for _, project := range []string{internalProject, missingProject} {
+		url := server.URL() + "/" + strings.ToUpper(project)
+		assert.EqualError(t, r.RequireReadable(t.Context(), url), "skill repository not readable: "+url+" does not exist or is not public")
 	}
 
 	server.Status(http.StatusBadGateway)
@@ -461,6 +470,39 @@ func TestTokensReachTheirOwnHostOnly(t *testing.T) {
 
 // A listing that lost a file to a failed read is shown and read again, not
 // kept for the commit.
+// A read that failed for one user, at their rate limit, is not the listing of
+// the others.
+func TestAccessKeepsAFailedReadToItsUser(t *testing.T) {
+	server, instance := fakeGitLab(t)
+	d := gitLabDiscoverer(instance)
+	url := server.URL() + "/" + internalProject
+	server.Answer(func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Header.Get("Authorization") == "Bearer "+gitlabtest.Alice && strings.Contains(r.URL.Path, "/files/") {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return true
+		}
+		return false
+	})
+	alice := open(t, d, url, gitlabtest.Alice)
+	first := alice.List(t.Context(), Source{URL: url}, false)
+	assert.True(t, first.Truncated)
+	assert.Empty(t, first.Skills)
+
+	bob := open(t, d, url, gitlabtest.Bob).List(t.Context(), Source{URL: url}, false)
+	assert.False(t, bob.Truncated)
+	assert.Len(t, bob.Skills, 3)
+	assert.Len(t, alice.List(t.Context(), Source{URL: url}, false).Skills, 3, "a whole listing is everyone's who can read the project")
+}
+
+// GitLab before 17.7 answers an empty list for a directory that does not
+// exist; a skill there is refused all the same.
+func TestGitLabBefore177HasNoMissingDirectories(t *testing.T) {
+	server, instance := fakeGitLab(t)
+	server.EmptyTrees = true
+	url := server.URL() + "/" + privateProject
+	requireGitLabPins(t, open(t, gitLabDiscoverer(instance), url, gitlabtest.Alice), url)
+}
+
 func TestAccessReadsATruncatedListingAgain(t *testing.T) {
 	server, instance := fakeGitLab(t)
 	d := gitLabDiscoverer(instance)
