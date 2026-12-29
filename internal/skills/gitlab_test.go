@@ -83,6 +83,22 @@ func TestNewGitLabRefusesAnAmbiguousHost(t *testing.T) {
 	assert.False(t, corp.Overlaps(port))
 }
 
+// GitLab redirects a clone of the URL without .git; github.com does not, and
+// its URLs stay as written.
+func TestCloneURL(t *testing.T) {
+	corp, err := NewGitLab(GitLabConfig{Name: "corp", URL: "https://gitlab.example.com:8443"})
+	require.NoError(t, err)
+	d := gitLabDiscoverer(corp)
+	for in, want := range map[string]string{
+		"https://gitlab.example.com:8443/a/b/project":      "https://gitlab.example.com:8443/a/b/project.git",
+		"https://GitLab.example.com:8443/a/b/project.git/": "https://gitlab.example.com:8443/a/b/project.git",
+		"https://github.com/giantswarm/agent-skills":       "https://github.com/giantswarm/agent-skills",
+		"https://github.com/Giantswarm/agent-skills.git":   "https://github.com/Giantswarm/agent-skills.git",
+	} {
+		assert.Equal(t, want, d.CloneURL(in), in)
+	}
+}
+
 // A GitLab URL names a project of any depth and nothing below or beside it.
 func TestGitLabRepositoryURLs(t *testing.T) {
 	corp, err := NewGitLab(GitLabConfig{Name: "corp", URL: "https://gitlab.example.com"})

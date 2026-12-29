@@ -37,6 +37,18 @@ func (d *Discoverer) Host(repoURL string) Host {
 	return r.host.Host
 }
 
+// CloneURL is the URL git clones repoURL at. GitLab serves a clone only under
+// <project>.git and redirects from the URL without it, which an agent whose
+// egress is limited to the repository's path cannot follow. A github.com URL
+// stays as given.
+func (d *Discoverer) CloneURL(repoURL string) string {
+	r, err := d.hosts.find(repoURL)
+	if err != nil || r.host.gitlab == nil {
+		return repoURL
+	}
+	return r.url() + ".git"
+}
+
 // Open is the user's access to repoURL, a project of a GitLab host the public
 // cannot read, with their access token. It is ErrNotFound when the project
 // does not exist or they cannot read it, and ErrUserAccessTokenRefused when

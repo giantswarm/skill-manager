@@ -115,7 +115,7 @@ func TestPersonWithAccessListsReadsAndPins(t *testing.T) {
 	pinned, err := f.svc.Resolve(ctx, pin(f.url(private)))
 	require.NoError(t, err)
 	claude := true
-	git := &catalog.Git{URL: f.url(private), Commit: head}
+	git := &catalog.Git{URL: f.url(private) + ".git", Commit: head}
 	assert.Equal(t, &catalog.Request{
 		Skills:  []catalog.Item{{Name: "triage", Path: "skills/triage", Git: git}, {Name: "again", Path: "skills/triage", Git: git}},
 		Plugins: []catalog.Item{{Path: "plugins/ops", Git: git, ClaudeFormat: &claude}},

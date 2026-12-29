@@ -41,6 +41,8 @@ type Lister interface {
 	Holds(repoURL, dir string) bool
 	// Host is the configured Git host repoURL is on.
 	Host(repoURL string) skills.Host
+	// CloneURL is the URL git clones repoURL at.
+	CloneURL(repoURL string) string
 	// Open is the user's own access to a GitLab project the public cannot
 	// read; nil for a github.com repository.
 	Open(ctx context.Context, repoURL, userAccessToken string) (*skills.Access, error)
@@ -331,7 +333,8 @@ func (e *ItemError) Unwrap() error { return e.Err }
 // ref (none given: the ref of the configured source holding its path, else
 // the default branch; a commit given stays), an OCI item to its digest. The
 // user must be able to read every git repository (open: its host decides
-// about a private one), and every path must exist at its commit. The first refused item fails the
+// about a private one), and every path must exist at its commit. A git item
+// is answered with the URL git clones it at. The first refused item fails the
 // whole request.
 func (s *Service) Resolve(ctx context.Context, req Request) (*Request, error) {
 	req.Skills = append([]Item(nil), req.Skills...)
@@ -473,7 +476,7 @@ func (r *resolution) item(ctx context.Context, it Item, plugin bool) (Item, erro
 	if err := r.requirePath(ctx, pinner, url, commit, it.Path); err != nil {
 		return Item{}, err
 	}
-	out.Git = &Git{URL: url, Commit: commit}
+	out.Git = &Git{URL: r.svc.skills.CloneURL(url), Commit: commit}
 	if plugin {
 		claude, err := pinner.ClaudeFormatPlugin(ctx, url, commit, it.Path)
 		if err != nil {

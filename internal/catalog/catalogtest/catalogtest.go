@@ -227,5 +227,8 @@ func (l Lister) Host(repoURL string) skills.Host {
 	return skills.Host{}
 }
 
+// CloneURL is repoURL, as for a github.com repository.
+func (Lister) CloneURL(repoURL string) string { return repoURL }
+
 // Open is nil: the fake holds no GitLab project.
 func (l Lister) Open(context.Context, string, string) (*skills.Access, error) { return nil, nil }

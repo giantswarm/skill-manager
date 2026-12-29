@@ -51,4 +51,4 @@ Without `gitlab.oauth.client` only the host's public projects can be read.
 - While GitLab does not answer, nobody can tell whether a source is public, so it is withheld as well.
 - A token is sent only to the host it was granted for, never along a redirect. A project that moved needs its new URL.
 
-An agent that mounts a skill clones the repository itself, with its own credential: a person's grant here is never handed to an agent.
+An agent that mounts a skill clones the repository itself, with its own credential: a person's grant here is never handed to an agent. `resolve_skills` answers a GitLab repository with the URL it is cloned at, `<project>.git`: GitLab redirects a clone of the URL without `.git`, and an agent whose egress is limited to the repository's path cannot follow.
