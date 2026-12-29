@@ -45,4 +45,12 @@ With {{ $replicas }} replicas, tokens this server issues itself, muster's sign-i
 
 WARNING: the people's GitHub grants live in the pod's memory: a restart asks each person to connect GitHub again. Set oauth.storage.type to valkey.
 {{- end }}
+{{- if eq $storage.type "memory" }}
+{{- range .Values.gitHosts }}
+{{- if dig "oauth" "client" nil (.gitlab | default dict) }}
+
+WARNING: the people's grants for the Git host {{ .name }} live in the pod's memory: a restart asks each person to connect it again. Set oauth.storage.type to valkey.
+{{- end }}
+{{- end }}
+{{- end }}
 {{- end }}

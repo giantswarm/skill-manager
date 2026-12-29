@@ -114,7 +114,7 @@ func connectURL(key thirdparty.GrantKey) string {
 
 var aliceKey = thirdparty.GrantKey{Owner: alice, Client: githubRegistration}
 
-func newGrants(t *testing.T, store *grantStore, fallback *catalog.GitHubGrant) *GitHubGrants {
+func newGrants(t *testing.T, store *grantStore, fallback *catalog.Grant) *Grants {
 	t.Helper()
 	g, err := NewGitHubGrants(GitHubGrantsConfig{ClientID: "Iv1.client", ClientSecretFile: "/secret", App: "skills-app", Fallback: fallback})
 	require.NoError(t, err)
@@ -166,7 +166,7 @@ func TestGrantsRefusesBeforeAnyLookup(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			store := newGrantStore(t)
 			store.save(aliceKey, "ghu-alice")
-			fallback := &catalog.GitHubGrant{Token: func(context.Context) (catalog.UserAccessToken, error) {
+			fallback := &catalog.Grant{Token: func(context.Context) (catalog.UserAccessToken, error) {
 				t.Fatal("muster's grant is not asked")
 				return catalog.UserAccessToken{}, nil
 			}}
@@ -178,8 +178,8 @@ func TestGrantsRefusesBeforeAnyLookup(t *testing.T) {
 }
 
 func TestGrantsFallsBackToMustersGrant(t *testing.T) {
-	musterToken := func(value string, err error) *catalog.GitHubGrant {
-		return &catalog.GitHubGrant{App: "skills-app", Token: func(context.Context) (catalog.UserAccessToken, error) {
+	musterToken := func(value string, err error) *catalog.Grant {
+		return &catalog.Grant{App: "skills-app", Token: func(context.Context) (catalog.UserAccessToken, error) {
 			return catalog.UserAccessToken{Value: value}, err
 		}}
 	}
@@ -225,7 +225,7 @@ func TestAcceptedRetryWaitsForTheSavedGrant(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := newGrantStore(t)
 		g := newGrants(t, store, nil)
-		ctx := catalog.ContextWithConnectAccepted(asUser(t.Context(), alice.Subject, false))
+		ctx := catalog.ContextWithConnectAccepted(asUser(t.Context(), alice.Subject, false), githubRegistration)
 		go func() {
 			time.Sleep(5 * time.Second)
 			store.save(aliceKey, "ghu-alice")
@@ -241,7 +241,7 @@ func TestAcceptedRetryWaitsForTheSavedGrant(t *testing.T) {
 func TestAcceptedRetryAsksAgainOnceTheWaitPasses(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		g := newGrants(t, newGrantStore(t), nil)
-		ctx := catalog.ContextWithConnectAccepted(asUser(t.Context(), alice.Subject, false))
+		ctx := catalog.ContextWithConnectAccepted(asUser(t.Context(), alice.Subject, false), githubRegistration)
 		start := time.Now()
 		_, err := g.Grant().Token(ctx)
 		requireAsked(t, err)
@@ -276,7 +276,7 @@ func TestAcceptedRetryWaitsForTheGrantThatReplacesARefusedOne(t *testing.T) {
 			g.saved.notify(context.Background(), aliceKey)
 		}()
 		start := time.Now()
-		token, err = g.Grant().Token(catalog.ContextWithConnectAccepted(user))
+		token, err = g.Grant().Token(catalog.ContextWithConnectAccepted(user, githubRegistration))
 		require.NoError(t, err)
 		require.Equal(t, "ghu-alice", token.Value)
 		require.Equal(t, 5*time.Second, time.Since(start))
@@ -289,7 +289,7 @@ func TestNegativeWaitDoesNotWait(t *testing.T) {
 		require.NoError(t, err)
 		g.runtime.Store(&grantRuntime{keys: subjects{}, grants: newGrantStore(t)})
 		start := time.Now()
-		_, err = g.Grant().Token(catalog.ContextWithConnectAccepted(asUser(t.Context(), alice.Subject, false)))
+		_, err = g.Grant().Token(catalog.ContextWithConnectAccepted(asUser(t.Context(), alice.Subject, false), githubRegistration))
 		requireAsked(t, err)
 		require.Zero(t, time.Since(start))
 		require.Empty(t, g.saved.waiting)
@@ -332,7 +332,7 @@ func TestServerServesTheConnectFlowOnTheIssuer(t *testing.T) {
 	own, err := NewGitHubGrants(GitHubGrantsConfig{ClientID: "Iv1.client", ClientSecretFile: secret, App: "skills-app"})
 	require.NoError(t, err)
 	svc := catalog.New(catalogtest.Lister{}, &catalogtest.Pinner{})
-	srv, err := New(Config{Addr: "127.0.0.1:0", OAuth: &cfg, GitHubGrants: own}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test", nil), quiet())
+	srv, err := New(Config{Addr: "127.0.0.1:0", OAuth: &cfg, Grants: []*Grants{own}}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test", nil), quiet())
 	require.NoError(t, err)
 	t.Cleanup(func() { srv.oauth.shutdown(context.Background()) })
 
@@ -356,14 +356,14 @@ func TestServerRefusesGitHubGrantsWithoutOAuth(t *testing.T) {
 	own, err := NewGitHubGrants(GitHubGrantsConfig{ClientID: "Iv1.client", ClientSecretFile: "/secret"})
 	require.NoError(t, err)
 	svc := catalog.New(catalogtest.Lister{}, &catalogtest.Pinner{})
-	_, err = New(Config{Addr: "127.0.0.1:0", GitHubGrants: own}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test", nil), quiet())
+	_, err = New(Config{Addr: "127.0.0.1:0", Grants: []*Grants{own}}, api.NewREST(svc, quiet()), api.NewMCPServer(svc, "test", nil), quiet())
 	require.Error(t, err)
 }
 
 func TestAcceptedRetryWaitsInsteadOfReadingMustersRefusedGrant(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		musterCalls := 0
-		fallback := &catalog.GitHubGrant{App: "skills-app", Token: func(context.Context) (catalog.UserAccessToken, error) {
+		fallback := &catalog.Grant{App: "skills-app", Token: func(context.Context) (catalog.UserAccessToken, error) {
 			musterCalls++
 			return catalog.UserAccessToken{Value: "ghu-revoked-muster"}, nil
 		}}
@@ -382,7 +382,7 @@ func TestAcceptedRetryWaitsInsteadOfReadingMustersRefusedGrant(t *testing.T) {
 			g.saved.notify(context.Background(), aliceKey)
 		}()
 		start := time.Now()
-		token, err = g.Grant().Token(catalog.ContextWithConnectAccepted(user))
+		token, err = g.Grant().Token(catalog.ContextWithConnectAccepted(user, githubRegistration))
 		require.NoError(t, err)
 		require.Equal(t, "ghu-alice", token.Value)
 		require.Equal(t, 5*time.Second, time.Since(start))
@@ -392,12 +392,12 @@ func TestAcceptedRetryWaitsInsteadOfReadingMustersRefusedGrant(t *testing.T) {
 
 func TestAcceptedRetryAsksAgainWithoutMustersGrantOnceTheWaitPasses(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		fallback := &catalog.GitHubGrant{App: "skills-app", Token: func(context.Context) (catalog.UserAccessToken, error) {
+		fallback := &catalog.Grant{App: "skills-app", Token: func(context.Context) (catalog.UserAccessToken, error) {
 			t.Error("an accepted retry does not read muster's grant")
 			return catalog.UserAccessToken{Value: "ghu-revoked-muster"}, nil
 		}}
 		start := time.Now()
-		_, err := newGrants(t, newGrantStore(t), fallback).Grant().Token(catalog.ContextWithConnectAccepted(asUser(t.Context(), alice.Subject, false)))
+		_, err := newGrants(t, newGrantStore(t), fallback).Grant().Token(catalog.ContextWithConnectAccepted(asUser(t.Context(), alice.Subject, false), githubRegistration))
 		requireAsked(t, err)
 		require.Equal(t, DefaultGrantWait, time.Since(start))
 	})

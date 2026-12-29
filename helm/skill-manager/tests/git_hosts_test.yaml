@@ -1,0 +1,197 @@
+# gitHosts: the Git hosts besides github.com, their OAuth clients and CAs from
+# Secrets, and the egress to them.
+#
+# Run with: make helm-test (helm unittest helm/skill-manager)
+suite: git hosts
+templates:
+  - templates/deployment.yaml
+  - templates/networkpolicy.yaml
+  - templates/NOTES.txt
+release:
+  name: skill-manager
+  namespace: agent-platform
+set:
+  oauth.enabled: true
+  global:
+    domain: example.com
+    identity:
+      issuerUrl: https://dex.example.com
+      clientId: platform-client
+      existingSecret: platform-oauth
+tests:
+  - it: renders nothing of it by default
+    template: templates/deployment.yaml
+    asserts:
+      - notMatchRegexRaw:
+          pattern: git-hosts
+      - notMatchRegexRaw:
+          pattern: github-grant-wait
+
+  - it: passes the hosts with the mounted client secrets and CAs
+    template: templates/deployment.yaml
+    set:
+      sources:
+        - https://github.com/giantswarm/agent-skills
+        - https://gitlab.example.com:8443/platform/ai/agents/skills
+        - {url: "https://GITLAB.com:443/group/skills.git", ref: v1, path: skills}
+      gitHosts:
+        - name: corp
+          type: gitlab
+          url: https://gitlab.example.com:8443
+          caSecretRef: {name: corp-ca}
+          gitlab: {oauth: {client: {id: app, secretKeyRef: {name: skill-manager-corp}}}}
+        - name: partner
+          type: gitlab
+          url: https://git.example.org/gitlab
+          caSecretRef: {name: partner-ca, key: bundle.pem}
+          gitlab: {oauth: {client: {id: other, secretKeyRef: {name: skill-manager-partner, key: secret}}}}
+        - name: public
+          type: gitlab
+          url: https://gitlab.com
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: '--git-hosts=[{"caFile":"/etc/skill-manager/git-hosts/corp/ca.crt","gitlab":{"oauth":{"client":{"id":"app","secretFile":"/etc/skill-manager/git-hosts/corp/client-secret"}}},"name":"corp","type":"gitlab","url":"https://gitlab.example.com:8443"},{"caFile":"/etc/skill-manager/git-hosts/partner/ca.crt","gitlab":{"oauth":{"client":{"id":"other","secretFile":"/etc/skill-manager/git-hosts/partner/client-secret"}}},"name":"partner","type":"gitlab","url":"https://git.example.org/gitlab"},{"name":"public","type":"gitlab","url":"https://gitlab.com"}]'
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --github-grant-wait=20s
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: git-hosts
+            mountPath: /etc/skill-manager/git-hosts
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: git-hosts
+            projected:
+              defaultMode: 0440
+              sources:
+                - secret: {name: skill-manager-corp, items: [{key: clientSecret, path: corp/client-secret}]}
+                - secret: {name: corp-ca, items: [{key: ca.crt, path: corp/ca.crt}]}
+                - secret: {name: skill-manager-partner, items: [{key: secret, path: partner/client-secret}]}
+                - secret: {name: partner-ca, items: [{key: bundle.pem, path: partner/ca.crt}]}
+
+  - it: needs neither OAuth nor one replica for public projects alone
+    template: templates/deployment.yaml
+    set:
+      oauth.enabled: false
+      replicaCount: 2
+      gitHosts: [{name: public, type: gitlab, url: "https://gitlab.com"}]
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: '--git-hosts=[{"name":"public","type":"gitlab","url":"https://gitlab.com"}]'
+      - notMatchRegexRaw:
+          pattern: /etc/skill-manager/git-hosts
+      - notMatchRegexRaw:
+          pattern: github-grant-wait
+
+  - it: refuses a source on a host that is not configured
+    template: templates/deployment.yaml
+    set:
+      sources: ["https://gitlab.example.com/platform/skills"]
+      gitHosts: [{name: corp, type: gitlab, url: "https://gitlab.example.com:8443"}]
+    asserts:
+      - failedTemplate:
+          errorMessage: "sources: https://gitlab.example.com/platform/skills is neither on github.com nor on a host of gitHosts"
+
+  - it: refuses a source on a host that only starts like a configured one
+    template: templates/deployment.yaml
+    set:
+      sources: [{url: "https://gitlab.example.com.evil.example/platform/skills"}]
+      gitHosts: [{name: corp, type: gitlab, url: "https://gitlab.example.com"}]
+    asserts:
+      - failedTemplate:
+          errorPattern: "neither on github.com nor on a host of gitHosts"
+
+  - it: refuses two hosts of one name
+    template: templates/deployment.yaml
+    set:
+      gitHosts: [{name: corp, type: gitlab, url: "https://a.example.com"}, {name: corp, type: gitlab, url: "https://b.example.com"}]
+    asserts:
+      - failedTemplate:
+          errorMessage: 'gitHosts: two hosts are named "corp"'
+
+  - it: refuses an OAuth client without the authorization server
+    template: templates/deployment.yaml
+    set:
+      oauth.enabled: false
+      gitHosts: [{name: corp, type: gitlab, url: "https://gitlab.example.com", gitlab: {oauth: {client: {id: app, secretKeyRef: {name: s}}}}}]
+    asserts:
+      - failedTemplate:
+          errorPattern: "set oauth.enabled and oauth.authorizationServer.enabled"
+
+  - it: refuses an OAuth client with more than one replica
+    template: templates/deployment.yaml
+    set:
+      replicaCount: 2
+      gitHosts: [{name: corp, type: gitlab, url: "https://gitlab.example.com", gitlab: {oauth: {client: {id: app, secretKeyRef: {name: s}}}}}]
+    asserts:
+      - failedTemplate:
+          errorPattern: "set replicaCount to 1"
+
+  - it: refuses the name of github.com, which has its own values
+    template: templates/deployment.yaml
+    set:
+      gitHosts: [{name: github, type: gitlab, url: "https://gitlab.example.com"}]
+    asserts:
+      - failedTemplate:
+          errorPattern: "the name github is github.com's"
+
+  - it: refuses an OAuth client without its Secret
+    template: templates/deployment.yaml
+    set:
+      gitHosts: [{name: corp, type: gitlab, url: "https://gitlab.example.com", gitlab: {oauth: {client: {id: app}}}}]
+    asserts:
+      - failedTemplate:
+          errorPattern: "secretKeyRef"
+
+  - it: refuses an unknown field
+    template: templates/deployment.yaml
+    set:
+      gitHosts: [{name: corp, type: gitlab, url: "https://gitlab.example.com", token: x}]
+    asserts:
+      - failedTemplate:
+          errorPattern: "token"
+
+  - it: opens egress to a host on its own port and in its own namespace
+    template: templates/networkpolicy.yaml
+    set:
+      gitHosts:
+        - {name: corp, type: gitlab, url: "https://gitlab.example.com:8443"}
+        - {name: lab, type: gitlab, url: "https://gitlab.gitlab.svc.cluster.local"}
+        - {name: public, type: gitlab, url: "https://gitlab.com"}
+        - {name: domain, type: gitlab, url: "https://example.com:9443/gitlab"}
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            to: [{ipBlock: {cidr: 0.0.0.0/0}}]
+            ports: [{port: 8443, protocol: TCP}]
+      - contains:
+          path: spec.egress
+          content:
+            to: [{ipBlock: {cidr: 0.0.0.0/0}}]
+            ports: [{port: 9443, protocol: TCP}]
+      - contains:
+          path: spec.egress
+          content:
+            to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: gitlab}}}]
+            ports: [{port: 443, protocol: TCP}]
+      - lengthEqual:
+          path: spec.egress
+          count: 5
+
+  - it: warns about grants kept in memory
+    template: templates/NOTES.txt
+    set:
+      gitHosts:
+        - {name: corp, type: gitlab, url: "https://gitlab.example.com", gitlab: {oauth: {client: {id: app, secretKeyRef: {name: s}}}}}
+        - {name: public, type: gitlab, url: "https://gitlab.com"}
+    asserts:
+      - matchRegexRaw:
+          pattern: "grants for the Git host corp live in the pod's memory"
+      - notMatchRegexRaw:
+          pattern: "Git host public"

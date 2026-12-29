@@ -1,18 +1,23 @@
 // Package skills discovers agent skills in git repositories the way the
-// portal backend's /agent-skills endpoint does: every SKILL.md in a GitHub
+// portal backend's /agent-skills endpoint does: every SKILL.md in a
 // repository is one skill, its frontmatter name and description describe it,
 // and its directory is the skill an agent mounts (url + path). kagent API v2
 // pins skills to immutable sources, so the ref that was read is resolved to
 // its head commit and reported on the repository: the commit a skills entry
 // of create_agent pins. Results are cached per repository for a short time
-// so a meta agent listing skills repeatedly does not exhaust GitHub's rate
-// limit. The Resolver (resolve.go) is the same GitHub path for the composer:
+// so a meta agent listing skills repeatedly does not exhaust the host's rate
+// limit. The Resolver (resolve.go) is the same path for the composer:
 // a branch or tag to its head commit, a repository to its default branch.
+//
+// A repository lives on github.com or on a configured GitLab instance
+// (host.go); a URL of any other host is refused before a request is made.
+// github.com is read with one credential all callers share, a GitLab instance
+// with none. What GitLab does not serve to everyone is read with the user's
+// own token (access.go).
 package skills
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"path"
@@ -58,9 +63,10 @@ type Repository struct {
 	// Plugins are the plugin directories found in the same read.
 	Plugins []Plugin `json:"plugins"`
 	// Private is true for a repository only its collaborators can read:
-	// list_skills shows it only to a user who can read it.
+	// list_skills shows it only to a user who can read it. On a GitLab host
+	// it is any project the public cannot read, internal ones too.
 	Private bool `json:"private,omitempty"`
-	// Truncated is true when GitHub capped the tree, the repository holds
+	// Truncated is true when the host's tree was capped, the repository holds
 	// more than maxSkillFiles SKILL.md files, or a SKILL.md read failed: some
 	// skills may be missing.
 	Truncated bool `json:"truncated"`
@@ -79,9 +85,12 @@ type Result struct {
 
 // Config tunes the discoverer and the resolver.
 type Config struct {
-	// Repositories are the configured skill repositories (github.com URLs,
-	// each with an optional ref, path and readOnly).
+	// Repositories are the configured skill repositories (URLs on github.com
+	// or a GitLab host, each with an optional ref, path and readOnly).
 	Repositories []Source
+	// GitLab are the GitLab instances repositories may live on besides
+	// github.com.
+	GitLab []*GitLab
 	// APIURL is the GitHub API base (https://api.github.com; tests override).
 	APIURL string
 	// Tokens authenticates GitHub requests (private repositories, higher
@@ -99,11 +108,11 @@ type Config struct {
 	Tags *tags.Rule
 }
 
-// Discoverer reads skills from GitHub with a per-repository cache.
+// Discoverer reads skills from the Git hosts with a per-repository cache.
 type Discoverer struct {
-	cfg Config
-	gh  *github
-	log *slog.Logger
+	cfg   Config
+	hosts hosts
+	log   *slog.Logger
 
 	// cache holds the listings of repositories a user names; own those of
 	// the configured sources, which no user can evict.
@@ -113,11 +122,17 @@ type Discoverer struct {
 
 	contents     *lru.Cache[string, skillEntry]
 	contentSlots chan struct{}
-	reads        singleflight.Group
+
+	// opened and openedContents hold what users read of private projects with
+	// their own tokens, by commit (access.go): apart from the caches above,
+	// which answer without asking who the user is.
+	opened         *lru.Cache[string, openedEntry]
+	openedContents *lru.Cache[string, skillEntry]
+	reads          singleflight.Group
 }
 
 // cacheMax bounds the discovery and head caches: a source named in a
-// request may be any github.com repository.
+// request may be any repository of a configured host.
 const cacheMax = 512
 
 // defaultErrorTTL is how long a failed read is answered before it is
@@ -155,10 +170,11 @@ func New(cfg Config, log *slog.Logger) *Discoverer {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Discoverer{cfg: cfg, gh: newGitHub(cfg.APIURL, cfg.Tokens, cfg.HTTPClient), log: log,
+	return &Discoverer{cfg: cfg, hosts: newHosts(newGitHub(cfg.APIURL, cfg.Tokens, cfg.HTTPClient), cfg.GitLab), log: log,
 		cache: lru.New[string, cacheEntry](cacheMax), own: lru.New[string, cacheEntry](len(cfg.Repositories)),
 		heads:    lru.New[string, headEntry](cacheMax),
-		contents: lru.New[string, skillEntry](cacheMax), contentSlots: make(chan struct{}, contentReadSlots)}
+		contents: lru.New[string, skillEntry](cacheMax), contentSlots: make(chan struct{}, contentReadSlots),
+		opened: lru.New[string, openedEntry](cacheMax), openedContents: lru.New[string, skillEntry](cacheMax)}
 }
 
 // cacheFor is the cache of src's listing: the configured sources' own, or
@@ -174,7 +190,7 @@ func (d *Discoverer) cacheFor(src Source) *lru.Cache[string, cacheEntry] {
 }
 
 // minRefresh is how old a listing must be before refresh reads it again:
-// repeated refreshes cannot spend the GitHub rate limit. A variable for the
+// repeated refreshes cannot spend the host's rate limit. A variable for the
 // tests.
 var minRefresh = 10 * time.Second
 
@@ -184,7 +200,8 @@ func cacheKey(src Source) string {
 }
 
 // Head resolves src's ref (empty: the default branch) to its commit, with
-// the repository's visibility, without reading its skills. The answer
+// the repository's visibility, without reading its skills. A private project
+// of a GitLab host has no commit here: Open reads it as a user. The answer
 // depends on the repository and ref only and is cached for the cache TTL, a
 // failure for the error TTL.
 func (d *Discoverer) Head(ctx context.Context, src Source) (Head, error) {
@@ -207,15 +224,18 @@ func (d *Discoverer) Head(ctx context.Context, src Source) (Head, error) {
 }
 
 func (d *Discoverer) readHead(ctx context.Context, src Source) (Head, error) {
-	owner, name, err := parseRepoURL(src.URL)
+	r, err := d.hosts.find(src.URL)
 	if err != nil {
 		return Head{}, err
 	}
-	meta, err := d.gh.repository(ctx, owner, name)
+	meta, err := r.host.shared.repository(ctx, r.owner, r.name)
 	if err != nil {
 		return Head{}, err
 	}
-	commit, err := d.gh.head(ctx, owner, name, src.Ref, &meta)
+	if r.readAsUser(meta) {
+		return Head{Private: true}, nil
+	}
+	commit, err := resolve(ctx, r.host.shared, r, src.Ref, &meta)
 	if err != nil {
 		return Head{}, err
 	}
@@ -228,14 +248,13 @@ func (d *Discoverer) Sources() []Source { return append([]Source(nil), d.cfg.Rep
 // configured returns the configured sources of repoURL, compared by their
 // canonical URL.
 func (d *Discoverer) configured(repoURL string) []Source {
-	owner, name, err := parseRepoURL(repoURL)
+	want, err := d.hosts.find(repoURL)
 	if err != nil {
 		return nil
 	}
-	want := strings.ToLower(canonicalRepoURL(owner, name))
 	var out []Source
 	for _, s := range d.cfg.Repositories {
-		if o, n, err := parseRepoURL(s.URL); err == nil && strings.ToLower(canonicalRepoURL(o, n)) == want {
+		if r, err := d.hosts.find(s.URL); err == nil && r.key() == want.key() {
 			out = append(out, s)
 		}
 	}
@@ -257,13 +276,13 @@ func (d *Discoverer) SourceRef(repoURL, path string) string {
 }
 
 // List discovers skills. repository narrows to one repository (configured or
-// not — any github.com URL is accepted; a configured one keeps its ref and
-// path); ref overrides the source's ref (default: the default branch);
+// not — any repository of a configured host is accepted; a configured one
+// keeps its ref and path); ref overrides the source's ref (default: the default branch);
 // refresh re-reads a listing older than minRefresh.
 func (d *Discoverer) List(ctx context.Context, repository, ref string, refresh bool) (*Result, error) {
 	sources := d.cfg.Repositories
 	if repository != "" {
-		if _, _, err := parseRepoURL(repository); err != nil {
+		if _, err := d.hosts.find(repository); err != nil {
 			return nil, err
 		}
 		sources = d.configured(repository)
@@ -357,18 +376,18 @@ const (
 	readParallelism = 8
 )
 
-// maxSkillFiles bounds the SKILL.md files one read fetches: each is a GitHub
-// request at the App's rate limit, and a user may name any repository. A
+// maxSkillFiles bounds the SKILL.md files one read fetches: each is a request
+// at the host's rate limit, and a user may name any repository. A
 // variable for the tests.
 var maxSkillFiles = 500
 
 // headOf resolves ref (the default branch when empty) to its head commit.
 func (d *Discoverer) headOf(ctx context.Context, repoURL, ref string) (string, error) {
-	owner, name, err := parseRepoURL(repoURL)
+	r, err := d.hosts.find(repoURL)
 	if err != nil {
 		return "", err
 	}
-	return d.gh.head(ctx, owner, name, ref, nil)
+	return resolve(ctx, r.host.shared, r, ref, nil)
 }
 
 func isSkillFile(path string) bool {
@@ -388,14 +407,16 @@ func skillDir(path string) string {
 }
 
 func (d *Discoverer) read(ctx context.Context, src Source) (Repository, error) {
-	owner, name, err := parseRepoURL(src.URL)
+	r, err := d.hosts.find(src.URL)
 	if err != nil {
 		return Repository{}, err
 	}
-	canonical := canonicalRepoURL(owner, name)
-	meta, err := d.gh.repository(ctx, owner, name)
+	meta, err := r.host.shared.repository(ctx, r.owner, r.name)
 	if err != nil {
 		return Repository{}, err
+	}
+	if r.readAsUser(meta) {
+		return Repository{RepoURL: r.url(), Ref: src.Ref, Path: src.Path, ReadOnly: src.ReadOnly, Private: true, Skills: []Skill{}, Plugins: []Plugin{}}, nil
 	}
 	branch := src.Ref
 	if branch == "" {
@@ -407,17 +428,29 @@ func (d *Discoverer) read(ctx context.Context, src Source) (Repository, error) {
 	// The commit the ref points at right now: what an agent pins. The tree
 	// and the files are read at that commit, not the branch, so the listing
 	// stays consistent even when the branch moves between the calls.
-	head, err := d.gh.head(ctx, owner, name, branch, &meta)
+	head, err := resolve(ctx, r.host.shared, r, branch, &meta)
 	if err != nil {
 		return failed, err
 	}
-	tree, err := d.tree(ctx, owner, name, head, src.Path)
+	repo, err := d.readAt(ctx, r.host.shared, r, src.Path, head)
 	if err != nil {
 		return failed, err
 	}
-	repo := Repository{RepoURL: canonical, Ref: branch, Path: src.Path, ReadOnly: src.ReadOnly, Commit: head, Private: meta.Private, Skills: []Skill{}, Truncated: tree.Truncated}
+	repo.Ref, repo.ReadOnly, repo.Private = branch, src.ReadOnly, meta.Private
+	return repo, nil
+}
+
+// readAt reads the skills and plugins below dir of r at commit with f. A
+// listing that lost a SKILL.md to a failed read is Truncated.
+func (d *Discoverer) readAt(ctx context.Context, f forge, r gitRepo, dir, commit string) (Repository, error) {
+	canonical := r.url()
+	tree, err := f.tree(ctx, r.owner, r.name, commit, dir)
+	if err != nil {
+		return Repository{}, err
+	}
+	repo := Repository{RepoURL: canonical, Path: dir, Commit: commit, Skills: []Skill{}, Truncated: tree.Truncated}
 	if tree.Truncated {
-		d.log.Warn("skill repository tree truncated by GitHub: some skills are missing from the listing; give the source a path to narrow it", "repository", canonical, "path", src.Path, "commit", head)
+		d.log.Warn("skill repository tree truncated: some skills are missing from the listing; give the source a path to narrow it", "repository", canonical, "path", dir, "commit", commit)
 	}
 	var paths, files []string
 	for _, entry := range tree.Tree {
@@ -430,7 +463,7 @@ func (d *Discoverer) read(ctx context.Context, src Source) (Repository, error) {
 		}
 	}
 	if len(paths) > maxSkillFiles {
-		d.log.Warn("skill repository holds more SKILL.md files than one read fetches: some skills are missing from the listing; give the source a path to narrow it", "repository", canonical, "path", src.Path, "files", len(paths), "max", maxSkillFiles)
+		d.log.Warn("skill repository holds more SKILL.md files than one read fetches: some skills are missing from the listing; give the source a path to narrow it", "repository", canonical, "path", dir, "files", len(paths), "max", maxSkillFiles)
 		paths = paths[:maxSkillFiles]
 		repo.Truncated = true
 	}
@@ -444,7 +477,7 @@ func (d *Discoverer) read(ctx context.Context, src Source) (Repository, error) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			contents[i], errs[i] = d.gh.raw(ctx, owner, name, path, head)
+			contents[i], errs[i] = f.raw(ctx, r.owner, r.name, path, commit)
 		}()
 	}
 	wg.Wait()
@@ -459,7 +492,7 @@ func (d *Discoverer) read(ctx context.Context, src Source) (Repository, error) {
 		doc := frontmatter(content)
 		fm := scalars(doc)
 		repo.Skills = append(repo.Skills, Skill{
-			Name:        skillName(fm, dir, name),
+			Name:        skillName(fm, dir, r.name),
 			Description: strings.TrimSpace(fm["description"]),
 			Path:        dir,
 			Tags:        metadataTags(doc, d.cfg.Tags),
@@ -471,56 +504,8 @@ func (d *Discoverer) read(ctx context.Context, src Source) (Repository, error) {
 		}
 		return repo.Skills[i].Name < repo.Skills[j].Name
 	})
-	repo.Plugins = pluginsOf(files, repo.Skills, name)
+	repo.Plugins = pluginsOf(files, repo.Skills, r.name)
 	return repo, nil
-}
-
-// gitTree is a git/trees answer.
-type gitTree struct {
-	Tree []struct {
-		Path string `json:"path"`
-		Type string `json:"type"`
-		SHA  string `json:"sha"`
-		Size int64  `json:"size"`
-	} `json:"tree"`
-	Truncated bool `json:"truncated"`
-}
-
-// tree lists the files below dir at commit, recursively, with
-// repository-relative paths. Without a dir it is the whole tree; with one,
-// the directories down to it are read one level each and only dir
-// recursively, so a large repository's other directories are not listed.
-func (d *Discoverer) tree(ctx context.Context, owner, name, commit, dir string) (gitTree, error) {
-	base := d.gh.apiURL + "/repos/" + owner + "/" + name + "/git/trees/"
-	sha := commit
-	if dir != "" {
-		for _, seg := range strings.Split(dir, "/") {
-			var level gitTree
-			if err := d.gh.getJSON(ctx, base+sha, &level); err != nil {
-				return gitTree{}, err
-			}
-			next := ""
-			for _, entry := range level.Tree {
-				if entry.Type == "tree" && entry.Path == seg {
-					next = entry.SHA
-				}
-			}
-			if next == "" {
-				return gitTree{}, fmt.Errorf("path %q does not exist at commit %s: %w", dir, commit, ErrNotFound)
-			}
-			sha = next
-		}
-	}
-	var out gitTree
-	if err := d.gh.getJSON(ctx, base+sha+"?recursive=1", &out); err != nil {
-		return gitTree{}, err
-	}
-	if dir != "" {
-		for i := range out.Tree {
-			out.Tree[i].Path = dir + "/" + out.Tree[i].Path
-		}
-	}
-	return out, nil
 }
 
 // frontmatter parses the YAML block between the leading `---` lines; nil

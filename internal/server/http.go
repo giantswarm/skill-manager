@@ -39,9 +39,9 @@ type Config struct {
 	// (httpx.OriginPolicyFromEnv). Empty: same-origin browsers and clients
 	// without browser headers only.
 	Origins httpx.OriginPolicy
-	// GitHubGrants, with OAuth, serves skill-manager's own GitHub connect
-	// flow on the OAuth issuer and keeps the grants it saves.
-	GitHubGrants *GitHubGrants
+	// Grants, with OAuth, serve skill-manager's own connect flow of each Git
+	// host on the OAuth issuer and keep the grants it saves.
+	Grants []*Grants
 }
 
 // Server is the assembled HTTP server.
@@ -73,13 +73,13 @@ func New(cfg Config, rest *api.REST, mcpSrv *mcpserver.MCPServer, log *slog.Logg
 		}
 		o.register(mux)
 		s.oauth = o
-		if cfg.GitHubGrants != nil {
-			if err := cfg.GitHubGrants.bind(o, mux); err != nil {
+		if len(cfg.Grants) > 0 {
+			if err := bindGrants(o, mux, cfg.Grants); err != nil {
 				return nil, err
 			}
 		}
-	} else if cfg.GitHubGrants != nil {
-		return nil, errors.New("skill-manager's GitHub grants need OAuth: it is keyed by the user's verified identity")
+	} else if len(cfg.Grants) > 0 {
+		return nil, errors.New("skill-manager's grants need OAuth: they are keyed by the user's verified identity")
 	}
 
 	// The REST API on its own mux so one guard covers every route; the
@@ -115,7 +115,7 @@ func New(cfg Config, rest *api.REST, mcpSrv *mcpserver.MCPServer, log *slog.Logg
 }
 
 // mcpSessions is how the MCP endpoint keeps sessions. A 2026-07-28 request
-// always stands alone. Without skill-manager's GitHub grants a 2025-11-25
+// always stands alone. Without skill-manager's own grants a 2025-11-25
 // session is stateless too, so any replica answers it. With them, a
 // 2025-11-25 session keeps the capabilities its initialize declared, among
 // them URL mode elicitation, which the connect URL needs; the session is
@@ -125,7 +125,7 @@ func (s *Server) mcpSessions(cfg Config) []mcpserver.StreamableHTTPOption {
 		mcpserver.WithEndpointPath(cfg.MCPPath),
 		mcpserver.WithAllowedHosts(cfg.Origins.AllowedHosts...),
 	}
-	if cfg.GitHubGrants == nil {
+	if len(cfg.Grants) == 0 {
 		return append(options, mcpserver.WithStateLess(true))
 	}
 	return append(options, urlelicitationmcpgo.CallerBoundLegacySessionOptions(handler.AuthorizationContextID, time.Hour)...)

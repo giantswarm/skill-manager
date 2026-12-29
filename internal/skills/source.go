@@ -92,14 +92,17 @@ func canonicalOrRaw(url string) string {
 	if owner, name, err := parseRepoURL(url); err == nil {
 		return strings.ToLower(canonicalRepoURL(owner, name))
 	}
+	if u, ok := parseWebURL(url); ok {
+		return strings.ToLower(strings.TrimSuffix(u.String(), ".git"))
+	}
 	return strings.ToLower(strings.TrimRight(url, "/"))
 }
 
 // CheckRef refuses a ref that is not a git ref name (git check-ref-format:
 // no "..", no component that is empty or starts with ".", no control
 // character, space, ~ ^ : ? * [ or \, no "@{", not "@", not ending in "/",
-// "." or ".lock"). A ref goes into a GitHub API path, which GitHub resolves
-// dot segments in: "../../<other repository>" would ask about a repository
+// "." or ".lock"). A ref goes into an API path, which GitHub resolves dot
+// segments in: "../../<other repository>" would ask about a repository
 // the user's readability was never checked for. "" (the default branch) is
 // valid.
 func CheckRef(ref string) error {

@@ -65,28 +65,23 @@ func (c GitHubExchangeConfig) resolveClientID() (string, error) {
 // NewGitHubExchange obtains the user's grant on demand. Tokens are
 // neither cached nor attached to a session; only the call that fetched one
 // holds it.
-func NewGitHubExchange(configuration GitHubExchangeConfig) (catalog.GitHubGrant, error) {
+func NewGitHubExchange(configuration GitHubExchangeConfig) (catalog.Grant, error) {
 	if err := configuration.Validate(); err != nil {
-		return catalog.GitHubGrant{}, err
+		return catalog.Grant{}, err
 	}
 	clientID, err := configuration.resolveClientID()
 	if err != nil {
-		return catalog.GitHubGrant{}, err
+		return catalog.Grant{}, err
 	}
 	configuration.ClientID = clientID
-	roots, err := loadRootCAs(configuration.CAFile)
+	client, err := NewHTTPClient(configuration.CAFile, 15*time.Second)
 	if err != nil {
-		return catalog.GitHubGrant{}, err
+		return catalog.Grant{}, err
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	if roots != nil {
-		transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}
-	}
-	client := &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 	return newGitHubExchange(configuration, client), nil
 }
 
-func newGitHubExchange(configuration GitHubExchangeConfig, client *http.Client) catalog.GitHubGrant {
+func newGitHubExchange(configuration GitHubExchangeConfig, client *http.Client) catalog.Grant {
 	logger := configuration.Logger
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
@@ -135,10 +130,26 @@ func newGitHubExchange(configuration GitHubExchangeConfig, client *http.Client) 
 		}
 		return result.AccessToken, nil
 	}
-	return catalog.GitHubGrant{App: app, Token: func(ctx context.Context) (catalog.UserAccessToken, error) {
+	return catalog.Grant{App: app, Token: func(ctx context.Context) (catalog.UserAccessToken, error) {
 		value, err := token(ctx)
 		return catalog.UserAccessToken{Value: value}, err
 	}}
+}
+
+// NewHTTPClient is a client that trusts the system's certificate authorities
+// plus the PEM bundle at caFile ("" for none), takes its proxy from the
+// environment and follows no redirect: a credential goes only where it is
+// configured for.
+func NewHTTPClient(caFile string, timeout time.Duration) (*http.Client, error) {
+	roots, err := loadRootCAs(caFile)
+	if err != nil {
+		return nil, err
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if roots != nil {
+		transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}
+	}
+	return &http.Client{Transport: transport, Timeout: timeout, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}, nil
 }
 
 // loadRootCAs is the system pool plus the PEM bundle at caFile; (nil, nil)

@@ -33,6 +33,7 @@ type serveOptions struct {
 	mcpPath string
 
 	sources      string
+	gitHosts     string
 	cacheTTL     time.Duration
 	githubAPIURL string
 	githubToken  string
@@ -103,7 +104,8 @@ environment variable named next to it; flags win over the environment.`,
 	o.flags = f
 	f.StringVar(&o.listen, "listen", envOr("SKILL_MANAGER_LISTEN", ":8080"), "Listen address (SKILL_MANAGER_LISTEN)")
 	f.StringVar(&o.mcpPath, "mcp-path", envOr("SKILL_MANAGER_MCP_PATH", "/mcp"), "MCP endpoint path (SKILL_MANAGER_MCP_PATH)")
-	f.StringVar(&o.sources, "sources", envOr("SKILL_MANAGER_SOURCES", ""), "The skill sources: a JSON array of github.com repository URLs and {url, ref, path, readOnly} objects, or comma-separated URLs; ref (branch, tag or commit; empty: the default branch) is what discovery reads and a skill without a ref pins, path the directory scanned, readOnly is reported (SKILL_MANAGER_SOURCES)")
+	f.StringVar(&o.sources, "sources", envOr("SKILL_MANAGER_SOURCES", ""), "The skill sources: a JSON array of repository URLs on github.com or a host of --git-hosts and {url, ref, path, readOnly} objects, or comma-separated URLs; ref (branch, tag or commit; empty: the default branch) is what discovery reads and a skill without a ref pins, path the directory scanned, readOnly is reported (SKILL_MANAGER_SOURCES)")
+	f.StringVar(&o.gitHosts, "git-hosts", envOr("SKILL_MANAGER_GIT_HOSTS", ""), "The Git hosts skill sources may live on besides github.com, a JSON array of {name, type: gitlab, url, caFile, gitlab: {oauth: {client: {id, secretFile}}}}. url is the web URL with its port and base path; caFile adds a CA bundle. Projects everyone can read are read without a credential; with the OAuth client, every other one is read with each user's own grant (read_api), asked for at <OAuth issuer>/connect/<name>; register <OAuth issuer>/connect/<name>/callback as the application's redirect URI. Needs what --github-oauth-client-id needs. Give a host a new name when its url changes to another instance (SKILL_MANAGER_GIT_HOSTS)")
 	f.DurationVar(&o.cacheTTL, "cache-ttl", envDuration(o.envErrs, "cache-ttl", "SKILL_MANAGER_CACHE_TTL", 5*time.Minute), "How long a source's discovered skills are reused (SKILL_MANAGER_CACHE_TTL)")
 	f.StringVar(&o.githubAPIURL, "github-api-url", envOr("SKILL_MANAGER_GITHUB_API_URL", server.DefaultGitHubAPIURL), "GitHub REST API base URL: discovery, pinning and the user's access to a private repository (SKILL_MANAGER_GITHUB_API_URL)")
 	f.StringVar(&o.githubToken, "github-token", envOr("GITHUB_TOKEN", ""), "Deprecated: prefer the GitHub App. Static GitHub token skills are read with; prefer the environment (GITHUB_TOKEN). Mutually exclusive with the GitHub App")
@@ -206,6 +208,10 @@ func runServe(ctx context.Context, o *serveOptions) error {
 	if err != nil {
 		return err
 	}
+	gitHosts, err := parseGitHosts(o.gitHosts)
+	if err != nil {
+		return err
+	}
 	srvCfg, err := o.serverConfig(log)
 	if err != nil {
 		return err
@@ -226,12 +232,16 @@ func runServe(ctx context.Context, o *serveOptions) error {
 	}
 	defer flush(ctx, "metrics", shutdownMetrics, log)
 
-	discoverer := skills.New(skills.Config{Repositories: sources, APIURL: o.githubAPIURL, Tokens: tokens, CacheTTL: o.cacheTTL, Tags: tags.AgentChartRule()}, log)
+	gitlabs := make([]*skills.GitLab, len(gitHosts))
+	for i, host := range gitHosts {
+		gitlabs[i] = host.gitlab
+	}
+	discoverer := skills.New(skills.Config{Repositories: sources, GitLab: gitlabs, APIURL: o.githubAPIURL, Tokens: tokens, CacheTTL: o.cacheTTL, Tags: tags.AgentChartRule()}, log)
 	// An empty list is no registry, not the defaults.
 	registries := append([]string{}, splitList(o.ociRegistries)...)
-	resolver := skills.NewResolver(o.githubAPIURL, tokens, nil, oci.NewRegistry(registries, nil))
+	resolver := skills.NewResolver(o.githubAPIURL, tokens, nil, oci.NewRegistry(registries, nil)).WithGitLab(gitlabs)
 	svc := catalog.New(discoverer, resolver)
-	var musterGrant *catalog.GitHubGrant
+	var musterGrant *catalog.Grant
 	if o.githubExchangeEndpoint != "" {
 		exchange := o.gitHubExchangeConfig()
 		exchange.Logger = log
@@ -242,6 +252,11 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		musterGrant = &grant
 		svc.WithGitHubGrant(grant)
 	}
+	// 0 or less is no wait, which the grants take as a negative one.
+	wait := o.grantWait
+	if wait <= 0 {
+		wait = -1
+	}
 	if o.oauthClientID != "" {
 		app := "github"
 		if musterGrant != nil {
@@ -249,28 +264,38 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		}
 		// skill-manager's own grant first, then muster's, so nobody signs in
 		// again on upgrade.
-		wait := o.grantWait
-		if wait <= 0 {
-			wait = -1
-		}
 		grants, err := server.NewGitHubGrants(server.GitHubGrantsConfig{ClientID: o.oauthClientID, ClientSecretFile: o.oauthClientSecretFile, App: app, Fallback: musterGrant, Wait: wait, Logger: log})
 		if err != nil {
 			return err
 		}
-		srvCfg.GitHubGrants = grants
+		srvCfg.Grants = append(srvCfg.Grants, grants)
 		svc.WithGitHubGrant(grants.Grant())
+	}
+	for _, host := range gitHosts {
+		if host.oauthClient == nil {
+			continue
+		}
+		if srvCfg.OAuth == nil {
+			return fmt.Errorf("--git-hosts: the OAuth client of %s requires --enable-oauth", host.gitlab.Host().Name)
+		}
+		grants, err := server.NewGitLabGrants(server.GitLabGrantsConfig{Host: host.gitlab, ClientID: host.oauthClient.ID, ClientSecretFile: host.oauthClient.SecretFile, HTTPClient: host.client, Wait: wait, Logger: log})
+		if err != nil {
+			return err
+		}
+		srvCfg.Grants = append(srvCfg.Grants, grants)
+		svc.WithGrant(grants.Host(), grants.Grant())
 	}
 	elicitor, err := urlElicitor(log)
 	if err != nil {
 		return err
 	}
-	if srvCfg.GitHubGrants != nil && elicitor == nil {
-		return errors.New("--github-oauth-client-id needs OAUTH_ENCRYPTION_KEY (or OAUTH_ENCRYPTION_KEY_FILE): the connect URL is offered as a URL elicitation whose requestState it seals")
+	if len(srvCfg.Grants) > 0 && elicitor == nil {
+		return errors.New("--github-oauth-client-id and an OAuth client in --git-hosts need OAUTH_ENCRYPTION_KEY (or OAUTH_ENCRYPTION_KEY_FILE): the connect URL is offered as a URL elicitation whose requestState it seals")
 	}
 	for _, warning := range o.deprecations() {
 		log.Warn(warning)
 	}
-	log.Info("skill sources configured", "sources", len(sources), "githubApp", o.appID != "", "githubTokenExchange", o.githubExchangeEndpoint != "", "githubOAuthClient", o.oauthClientID != "")
+	log.Info("skill sources configured", "sources", len(sources), "githubApp", o.appID != "", "githubTokenExchange", o.githubExchangeEndpoint != "", "githubOAuthClient", o.oauthClientID != "", "gitHosts", len(gitHosts))
 
 	srv, err := server.New(srvCfg, api.NewREST(svc, log), api.NewMCPServer(svc, build.Version, elicitor), log)
 	if err != nil {

@@ -72,9 +72,100 @@ key. MCP sessions and pending grant waits require one replica.
 {{- end -}}
 
 {{/*
+A Git host or repository URL in the form the server compares: lower case,
+without the default port and a trailing slash.
+*/}}
+{{- define "skill-manager.gitURL" -}}
+{{- regexReplaceAll "^(https://[^/]+):443(/|$)" (lower . | trimSuffix "/") "${1}${2}" -}}
+{{- end -}}
+
+{{/*
+gitHosts as the server's --git-hosts, a JSON list with the mounted files in
+place of the Secret references. Fails on two hosts of one name or github.com's, a source on no
+configured host, and an OAuth client the chart cannot run.
+*/}}
+{{- define "skill-manager.gitHosts" -}}
+{{- $hosts := list -}}
+{{- $names := list -}}
+{{- $urls := list "https://github.com" -}}
+{{- range .Values.gitHosts -}}
+{{- if eq .name "github" -}}
+{{- fail "gitHosts: the name github is github.com's, which the github values configure" -}}
+{{- end -}}
+{{- if has .name $names -}}
+{{- fail (printf "gitHosts: two hosts are named %q" .name) -}}
+{{- end -}}
+{{- $names = append $names .name -}}
+{{- $urls = append $urls (include "skill-manager.gitURL" .url) -}}
+{{- $host := dict "name" .name "type" .type "url" .url -}}
+{{- if .caSecretRef -}}
+{{- $_ := set $host "caFile" (printf "/etc/skill-manager/git-hosts/%s/ca.crt" .name) -}}
+{{- end -}}
+{{- with dig "oauth" "client" nil (.gitlab | default dict) -}}
+{{- $client := dict "id" .id "secretFile" (printf "/etc/skill-manager/git-hosts/%s/client-secret" $host.name) -}}
+{{- $_ := set $host "gitlab" (dict "oauth" (dict "client" $client)) -}}
+{{- end -}}
+{{- $hosts = append $hosts $host -}}
+{{- end -}}
+{{- range .Values.sources -}}
+{{- $url := kindIs "string" . | ternary . (get (kindIs "map" . | ternary . dict) "url") -}}
+{{- $source := include "skill-manager.gitURL" $url -}}
+{{- $known := false -}}
+{{- range $urls -}}
+{{- if hasPrefix (printf "%s/" .) $source -}}
+{{- $known = true -}}
+{{- end -}}
+{{- end -}}
+{{- if and (hasPrefix "https://" $source) (not $known) -}}
+{{- fail (printf "sources: %s is neither on github.com nor on a host of gitHosts" $url) -}}
+{{- end -}}
+{{- end -}}
+{{- if include "skill-manager.gitHosts.oauthClients" . -}}
+{{- $oauth := include "helm-mcp-lib.oauth.values" . | fromJson -}}
+{{- if not (and $oauth.enabled $oauth.authorizationServer.enabled) -}}
+{{- fail "an OAuth client in gitHosts keys each grant by the caller's verified identity and proves it in the browser with the authorization server's sign-in: set oauth.enabled and oauth.authorizationServer.enabled" -}}
+{{- end -}}
+{{- if ne (int (include "helm-mcp-lib.workload.values" . | fromJson).replicaCount) 1 -}}
+{{- fail "an OAuth client in gitHosts needs one replica for MCP sessions and pending grants: set replicaCount to 1" -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $hosts -}}
+{{- end -}}
+
+{{/* "true" when a host of gitHosts has an OAuth client. */}}
+{{- define "skill-manager.gitHosts.oauthClients" -}}
+{{- $found := "" -}}
+{{- range .Values.gitHosts -}}
+{{- if dig "oauth" "client" nil (.gitlab | default dict) -}}
+{{- $found = "true" -}}
+{{- end -}}
+{{- end -}}
+{{- $found -}}
+{{- end -}}
+
+{{/*
+The Secrets of gitHosts as the sources of one projected volume, a JSON list:
+each host's client secret and CA below its name.
+*/}}
+{{- define "skill-manager.gitHosts.volumeSources" -}}
+{{- $sources := list -}}
+{{- range $host := .Values.gitHosts -}}
+{{- with dig "oauth" "client" nil (.gitlab | default dict) -}}
+{{- $item := dict "key" (.secretKeyRef.key | default "clientSecret") "path" (printf "%s/client-secret" $host.name) -}}
+{{- $sources = append $sources (dict "secret" (dict "name" .secretKeyRef.name "items" (list $item))) -}}
+{{- end -}}
+{{- with .caSecretRef -}}
+{{- $item := dict "key" (.key | default "ca.crt") "path" (printf "%s/ca.crt" $host.name) -}}
+{{- $sources = append $sources (dict "secret" (dict "name" .name "items" (list $item))) -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $sources -}}
+{{- end -}}
+
+{{/*
 skill-manager's arguments, as a YAML list. Call with a dict of the root context
-as root, the merged oauth, mcp and service values, githubExchange and
-githubOAuthClient.
+as root, the merged oauth, mcp and service values, githubExchange,
+githubOAuthClient and gitHosts.
 */}}
 {{- define "skill-manager.args" -}}
 {{- $root := .root -}}
@@ -87,6 +178,9 @@ githubOAuthClient.
 - --mcp-path={{ .mcp.path }}
 {{- with $values.sources }}
 - {{ printf "--sources=%s" (toJson .) | quote }}
+{{- end }}
+{{- if $values.gitHosts }}
+- {{ printf "--git-hosts=%s" .gitHosts | quote }}
 {{- end }}
 - --cache-ttl={{ $values.cacheTTL }}
 {{- $apiURL := $values.github.apiURL }}
@@ -121,6 +215,8 @@ githubOAuthClient.
 {{- if .githubOAuthClient }}
 - --github-oauth-client-id={{ .githubOAuthClient }}
 - --github-oauth-client-secret-file=/etc/skill-manager/github-oauth-client/client-secret
+{{- end }}
+{{- if or .githubOAuthClient (include "skill-manager.gitHosts.oauthClients" $root) }}
 {{- /* The retried call's wait ends before muster's call timeout does. */}}
 - --github-grant-wait={{ max 0 (sub (int ($values.muster.mcpServer.timeout | default 30)) 10) }}s
 {{- end }}
@@ -132,7 +228,7 @@ githubOAuthClient.
 {{/*
 The NetworkPolicy egress rules for the endpoints the server calls, as a JSON
 list of helm-mcp-lib.networkPolicy.egressRule: the OpenID Provider's
-issuer with oauth.enabled, and the OTLP collector of
+issuer with oauth.enabled, the hosts of gitHosts, and the OTLP collector of
 observability.otel.endpoint (default port 4317 for grpc, 4318 for
 http/protobuf).
 */}}
@@ -145,9 +241,15 @@ http/protobuf).
 {{- $rules = append $rules (include "helm-mcp-lib.networkPolicy.egressRule" (dict "ctx" $ "url" .) | fromJson) -}}
 {{- end -}}
 {{- end -}}
+{{- range .Values.gitHosts -}}
+{{- /* People open the URL in their browser, so gitlab.com is a domain, not the
+Service gitlab in the namespace com: the root dot says so to the library. */ -}}
+{{- $url := regexReplaceAll "^(https://[^./:]+[.][^./:]+)([:/]|$)" .url "${1}.${2}" -}}
+{{- $rules = append $rules (include "helm-mcp-lib.networkPolicy.egressRule" (dict "ctx" $ "url" $url) | fromJson) -}}
+{{- end -}}
 {{- $otel := include "helm-mcp-lib.otel.values" . | fromJson -}}
 {{- with $otel.endpoint -}}
 {{- $rules = append $rules (include "helm-mcp-lib.networkPolicy.egressRule" (dict "ctx" $ "url" . "defaultPort" (ternary 4318 4317 (hasPrefix "http/" $otel.protocol))) | fromJson) -}}
 {{- end -}}
-{{- toJson $rules -}}
+{{- toJson ($rules | uniq) -}}
 {{- end -}}

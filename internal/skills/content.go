@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"golang.org/x/sync/errgroup"
 )
 
 // The caps of a skill's content, the portal's: files listed per skill and
@@ -20,7 +22,7 @@ const (
 )
 
 // contentReadTimeout bounds one content read including its wait for a slot;
-// contentReadSlots bounds content reads in flight to GitHub; missTTL keeps a
+// contentReadSlots bounds content reads in flight to the hosts; missTTL keeps a
 // definite miss before it is asked again.
 const (
 	contentReadTimeout = 30 * time.Second
@@ -87,6 +89,9 @@ type FileContent struct {
 type skillEntry struct {
 	content *SkillContent
 	files   []File
+	// sized is how many of files have their Size: all of them on GitHub, the
+	// listed ones on a host whose tree has no sizes.
+	sized   int
 	err     error
 	expires time.Time
 }
@@ -104,7 +109,16 @@ func (d *Discoverer) Holds(repoURL, dir string) bool {
 
 // Skill reads the skill at dir of repoURL at commit (a full commit id).
 func (d *Discoverer) Skill(ctx context.Context, repoURL, commit, dir string) (*SkillContent, error) {
-	e, err := d.skillAt(ctx, repoURL, commit, dir)
+	r, err := d.hosts.find(repoURL)
+	if err != nil {
+		return nil, err
+	}
+	e, err := d.skillAt(ctx, r, commit, dir)
+	return e.answer(err)
+}
+
+// answer is the entry's skill, a copy.
+func (e skillEntry) answer(err error) (*SkillContent, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -113,37 +127,47 @@ func (d *Discoverer) Skill(ctx context.Context, repoURL, commit, dir string) (*S
 }
 
 // SkillFile reads one file of the skill at dir; file must be one of the
-// skill's files, so only a path GitHub listed is ever requested. A binary
+// skill's files, so only a path the host listed is ever requested. A binary
 // file by name or one over MaxInlineFileBytes is answered from the listing
 // without fetching it.
 func (d *Discoverer) SkillFile(ctx context.Context, repoURL, commit, dir, file string) (*FileContent, error) {
-	e, err := d.skillAt(ctx, repoURL, commit, dir)
+	r, err := d.hosts.find(repoURL)
 	if err != nil {
 		return nil, err
 	}
+	e, err := d.skillAt(ctx, r, commit, dir)
+	if err != nil {
+		return nil, err
+	}
+	return d.readFile(ctx, r.host.shared, r, e, commit, dir, file)
+}
+
+// readFile reads file of the skill e at dir with f.
+func (d *Discoverer) readFile(ctx context.Context, f forge, r gitRepo, e skillEntry, commit, dir, file string) (*FileContent, error) {
 	i := slices.IndexFunc(e.files, func(f File) bool { return f.Path == file })
 	if i < 0 {
 		return nil, fmt.Errorf("%w: %s is no file of the skill at %s", ErrNotFound, file, dir)
 	}
-	f := e.files[i]
-	out := &FileContent{File: f, Binary: binaryByName(f.Path), Truncated: f.Size > MaxInlineFileBytes}
-	if out.Binary || out.Truncated {
-		return out, nil
-	}
-	owner, name, err := parseRepoURL(repoURL)
-	if err != nil {
-		return nil, err
-	}
+	out := &FileContent{File: e.files[i], Binary: binaryByName(file)}
 	var raw string
-	err = d.withSlot(ctx, func(ctx context.Context) error {
+	err := d.withSlot(ctx, func(ctx context.Context) error {
 		var err error
-		raw, err = d.gh.raw(ctx, owner, name, joinPluginPath(dir, f.Path), commit)
+		if i >= e.sized {
+			if out.Size, err = f.size(ctx, r.owner, r.name, joinPluginPath(dir, file), commit); err != nil {
+				return err
+			}
+		}
+		out.Truncated = out.Size > MaxInlineFileBytes
+		if out.Binary || out.Truncated {
+			return nil
+		}
+		raw, err = f.raw(ctx, r.owner, r.name, joinPluginPath(dir, file), commit)
 		return err
 	})
-	if err != nil {
-		return nil, contentError(repoURL, commit, err)
-	}
 	switch {
+	case err != nil:
+		return nil, contentError(r, commit, err)
+	case out.Binary || out.Truncated:
 	case len(raw) > MaxInlineFileBytes:
 		out.Truncated = true
 	case strings.IndexByte(raw[:min(len(raw), binarySniffBytes)], 0) >= 0 || !utf8.ValidString(raw):
@@ -155,24 +179,23 @@ func (d *Discoverer) SkillFile(ctx context.Context, repoURL, commit, dir, file s
 	return out, nil
 }
 
-func (d *Discoverer) skillAt(ctx context.Context, repoURL, commit, dir string) (skillEntry, error) {
-	owner, name, err := parseRepoURL(repoURL)
-	if err != nil {
-		return skillEntry{}, err
-	}
-	key := strings.ToLower(canonicalRepoURL(owner, name)) + "@" + commit + "#" + dir
+// contentKey identifies a skill at a commit in the content caches.
+func contentKey(r gitRepo, commit, dir string) string { return r.key() + "@" + commit + "#" + dir }
+
+func (d *Discoverer) skillAt(ctx context.Context, r gitRepo, commit, dir string) (skillEntry, error) {
+	key := contentKey(r, commit, dir)
 	if e, ok := d.contents.Get(key); ok && (e.err == nil || time.Now().Before(e.expires)) {
 		return e, e.err
 	}
 	v, _, _ := d.reads.Do("content "+key, func() (any, error) {
 		// Shared by every caller waiting on key: one that gives up must not
 		// fail the others. withSlot bounds the read.
-		e := skillEntry{}
-		e.content, e.files, e.err = d.readSkill(context.WithoutCancel(ctx), owner, name, commit, dir)
+		e, err := d.readSkill(context.WithoutCancel(ctx), r.host.shared, r, commit, dir)
+		e.err = err
 		switch {
-		case e.err == nil:
+		case err == nil:
 			d.contents.Add(key, e)
-		case errors.Is(e.err, ErrNotFound):
+		case errors.Is(err, ErrNotFound):
 			e.expires = time.Now().Add(missTTL)
 			d.contents.Add(key, e)
 		}
@@ -182,41 +205,64 @@ func (d *Discoverer) skillAt(ctx context.Context, repoURL, commit, dir string) (
 	return e, e.err
 }
 
-func (d *Discoverer) readSkill(ctx context.Context, owner, name, commit, dir string) (*SkillContent, []File, error) {
-	repoURL := canonicalRepoURL(owner, name)
+// readSkill reads the skill at dir of r at commit with f.
+func (d *Discoverer) readSkill(ctx context.Context, f forge, r gitRepo, commit, dir string) (skillEntry, error) {
 	var (
-		raw  string
-		tree gitTree
+		raw   string
+		tree  gitTree
+		files []File
 	)
 	// SKILL.md first: a directory without one costs a single request, not a
 	// recursive tree read.
 	err := d.withSlot(ctx, func(ctx context.Context) error {
 		var err error
-		if raw, err = d.gh.raw(ctx, owner, name, joinPluginPath(dir, skillFile), commit); err != nil {
+		if raw, err = f.raw(ctx, r.owner, r.name, joinPluginPath(dir, skillFile), commit); err != nil {
 			return err
 		}
-		tree, err = d.tree(ctx, owner, name, commit, dir)
-		return err
+		if tree, err = f.tree(ctx, r.owner, r.name, commit, dir); err != nil {
+			return err
+		}
+		files = ownFiles(tree, dir)
+		if tree.unsized {
+			return readSizes(ctx, f, r, commit, dir, files[:min(len(files), MaxSkillFiles)])
+		}
+		return nil
 	})
 	if err != nil {
-		return nil, nil, contentError(repoURL, commit, err)
+		return skillEntry{}, contentError(r, commit, err)
 	}
-	files := ownFiles(tree, dir)
 	doc, body := splitFrontmatter(raw)
 	fm := scalars(doc)
 	n := min(len(files), MaxSkillFiles)
-	c := &SkillContent{
-		RepoURL:        repoURL,
+	e := skillEntry{files: files, sized: len(files), content: &SkillContent{
+		RepoURL:        r.url(),
 		Path:           dir,
 		Commit:         commit,
-		Name:           skillName(fm, dir, name),
+		Name:           skillName(fm, dir, r.name),
 		Description:    strings.TrimSpace(fm["description"]),
 		Tags:           metadataTags(doc, d.cfg.Tags),
 		Instructions:   strings.TrimSpace(body),
 		Files:          files[:n:n],
 		FilesTruncated: len(files) > MaxSkillFiles || tree.Truncated,
+	}}
+	if tree.unsized {
+		e.sized = n
 	}
-	return c, files, nil
+	return e, nil
+}
+
+// readSizes asks the host for the size of each of files.
+func readSizes(ctx context.Context, f forge, r gitRepo, commit, dir string, files []File) error {
+	group, ctx := errgroup.WithContext(ctx)
+	group.SetLimit(readParallelism)
+	for i := range files {
+		group.Go(func() error {
+			size, err := f.size(ctx, r.owner, r.name, joinPluginPath(dir, files[i].Path), commit)
+			files[i].Size = size
+			return err
+		})
+	}
+	return group.Wait()
 }
 
 // ownFiles are the blobs below dir that belong to its skill, relative to
@@ -265,7 +311,7 @@ func ownFiles(tree gitTree, dir string) []File {
 
 // withSlot runs read with one of the content read slots, within
 // contentReadTimeout of now; a read that waits past it fails as an upstream
-// failure, so a burst of reads cannot hold GitHub's rate limit.
+// failure, so a burst of reads cannot hold a host's rate limit.
 func (d *Discoverer) withSlot(ctx context.Context, read func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(ctx, contentReadTimeout)
 	defer cancel()
@@ -279,16 +325,16 @@ func (d *Discoverer) withSlot(ctx context.Context, read func(context.Context) er
 }
 
 // contentError tells a definite miss (no such repository, commit or path)
-// from a GitHub failure.
-func contentError(repoURL, commit string, err error) error {
-	var api *apiError
+// from a failure of the host.
+func contentError(r gitRepo, commit string, err error) error {
 	switch {
 	case errors.Is(err, ErrNotFound), errors.Is(err, ErrUpstream):
 		return err
-	case errors.As(err, &api) && (api.status == http.StatusNotFound || api.status == http.StatusUnprocessableEntity):
-		return fmt.Errorf("%w: %s at %s: GitHub answered %d", ErrNotFound, repoURL, commit, api.status)
+	case answered(err, http.StatusNotFound, http.StatusUnprocessableEntity):
+		api, _ := errors.AsType[*apiError](err)
+		return fmt.Errorf("%w: %s at %s: %s answered %d", ErrNotFound, r.url(), commit, api.host, api.status)
 	}
-	return fmt.Errorf("%w: %s at %s: %v", ErrUpstream, repoURL, commit, err)
+	return fmt.Errorf("%w: %s at %s: %v", ErrUpstream, r.url(), commit, err)
 }
 
 func binaryByName(file string) bool {

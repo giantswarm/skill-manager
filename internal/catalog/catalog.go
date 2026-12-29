@@ -1,8 +1,8 @@
 // Package catalog is skill-manager's service: the configured skill sources,
 // the skills they hold, and the pins agents mount them by. The MCP tools and
-// the REST API are two views of it; both act for the user. GitHub decides
-// whether a private repository is theirs to read, as the user, with their
-// user access token of skill-manager's GitHub App (GitHubGrant).
+// the REST API are two views of it; both act for the user. A private
+// repository's Git host decides whether it is theirs to read, as the user,
+// with their own access token at that host (Grant).
 package catalog
 
 import (
@@ -39,6 +39,17 @@ type Lister interface {
 	Head(ctx context.Context, src skills.Source) (skills.Head, error)
 	// Holds reports whether a configured source holds dir of repoURL.
 	Holds(repoURL, dir string) bool
+	// Host is the configured Git host repoURL is on.
+	Host(repoURL string) skills.Host
+	// Open is the user's own access to a GitLab project the public cannot
+	// read; nil for a github.com repository.
+	Open(ctx context.Context, repoURL, userAccessToken string) (*skills.Access, error)
+	ContentReader
+}
+
+// ContentReader reads skills at a commit: with the credential every user
+// shares (Lister), or as one user (skills.Access).
+type ContentReader interface {
 	// Skill reads a skill's SKILL.md and file list at a full commit.
 	Skill(ctx context.Context, repoURL, commit, dir string) (*skills.SkillContent, error)
 	// SkillFile reads one file of a skill at a full commit.
@@ -47,10 +58,16 @@ type Lister interface {
 
 // Pinner resolves mutable references to pins (skills.Resolver).
 type Pinner interface {
-	GitHead(ctx context.Context, repoURL, ref string) (string, error)
 	OCIDigest(ctx context.Context, ref string) (string, error)
 	RequireReadable(ctx context.Context, repoURL string) error
 	RequireReadableAs(ctx context.Context, repoURL, userAccessToken string) error
+	GitPinner
+}
+
+// GitPinner looks up what a git item is pinned by: with the credential every
+// user shares (Pinner), or as one user (skills.Access).
+type GitPinner interface {
+	GitHead(ctx context.Context, repoURL, ref string) (string, error)
 	ClaudeFormatPlugin(ctx context.Context, repoURL, commit, path string) (bool, error)
 	PathExists(ctx context.Context, repoURL, commit, path string) (bool, error)
 	CommitExists(ctx context.Context, repoURL, commit string) error
@@ -60,9 +77,9 @@ type Pinner interface {
 type Service struct {
 	skills Lister
 	pinner Pinner
-	// gitHubGrant fetches the user's grant for a private repository (nil:
-	// private repositories are refused).
-	gitHubGrant *GitHubGrant
+	// grants fetch the user's grant for a private repository, one per Git
+	// host; a host without one refuses its private repositories.
+	grants []hostGrant
 }
 
 // New builds the service.
@@ -85,48 +102,65 @@ type Source struct {
 // resolves to now (cached for the cache TTL), without reading their skills.
 // A private source is listed only to a user who can read it; the others
 // are counted in Withheld, without their URLs. A source whose head cannot be
-// read is listed with its error. Listing never asks for a GitHub grant:
-// without one, Withheld names the App that would show them.
+// read is listed with its error. Listing never asks for a grant: without
+// one, Withheld names the App that would show them.
 func (s *Service) Sources(ctx context.Context) ([]Source, Withheld, error) {
 	list := s.skills.Sources()
 	out := make([]Source, len(list))
 	hidden := make([]*withheldEntry, len(list))
-	grant := s.lazyGrant()
+	grants := s.callGrants()
 	var wg sync.WaitGroup
 	for i, src := range list {
 		out[i] = Source{URL: src.URL, Ref: src.Ref, Path: src.Path, ReadOnly: src.ReadOnly}
 		wg.Go(func() {
 			head, err := s.skills.Head(ctx, src)
-			switch {
-			case err != nil:
-				out[i].Error = err.Error()
-			case head.Private:
-				if err := s.requireReadable(ctx, src.URL, grant); err != nil {
-					hidden[i] = withheldFor(err)
+			var access *skills.Access
+			if head.Private || (err != nil && s.hidesUnknown(src.URL)) {
+				var refused error
+				if access, refused = s.open(ctx, src.URL, grants); refused != nil {
+					hidden[i] = s.withheldFor(src.URL, refused)
 					return
 				}
-				out[i].Commit = head.Commit
-			default:
-				out[i].Commit = head.Commit
+			}
+			if err == nil && head.Commit == "" {
+				head.Commit, err = s.gitPinner(access).GitHead(ctx, src.URL, src.Ref)
+			}
+			out[i].Commit = head.Commit
+			if err != nil {
+				out[i].Error = err.Error()
 			}
 		})
 	}
 	wg.Wait()
-	var withheld Withheld
 	shown := make([]Source, 0, len(out))
 	for i, src := range out {
-		if hidden[i] != nil {
-			withheld.withhold(hidden[i].grant)
-			continue
+		if hidden[i] == nil {
+			shown = append(shown, src)
 		}
-		shown = append(shown, src)
 	}
-	return shown, withheld, nil
+	return shown, withheldOf(hidden), nil
 }
 
-// withheldEntry is a repository a listing leaves out; grant is set when a
-// missing grant is why.
+// gitPinner is access, or the shared credential's pinner without one.
+func (s *Service) gitPinner(access *skills.Access) GitPinner {
+	if access != nil {
+		return access
+	}
+	return s.pinner
+}
+
+// hidesUnknown reports whether a repository whose visibility could not be
+// read is treated as private: on a GitLab host, which does not tell a private
+// project from a missing one.
+func (s *Service) hidesUnknown(repoURL string) bool {
+	host := s.skills.Host(repoURL)
+	return host != skills.GitHub && host != (skills.Host{})
+}
+
+// withheldEntry is a repository a listing leaves out; host names its Git host
+// to people, and grant is set when a missing grant is why.
 type withheldEntry struct {
+	host  string
 	grant *ErrGrantRequired
 }
 
@@ -134,11 +168,12 @@ type withheldEntry struct {
 // it from confirming the user may read it; a missing grant is named, any
 // other cause (a refusal, an unavailable check) is not, so the listing never
 // tells which private repositories exist.
-func withheldFor(err error) *withheldEntry {
+func (s *Service) withheldFor(repoURL string, err error) *withheldEntry {
+	entry := &withheldEntry{host: s.skills.Host(repoURL).DisplayName}
 	if grant, ok := errors.AsType[*ErrGrantRequired](err); ok {
-		return &withheldEntry{grant: grant}
+		entry.grant = grant
 	}
-	return &withheldEntry{}
+	return entry
 }
 
 // Listing is List's answer: the repositories the user may see and what was
@@ -149,51 +184,69 @@ type Listing struct {
 }
 
 // List discovers the skills of every configured source, or of source alone
-// (any github.com repository URL; a configured one keeps its ref and path). A
+// (any repository URL of a configured Git host; a configured one keeps its ref
+// and path). A
 // private repository is listed only to a user who can read it. A configured
 // one the user cannot read is counted in Withheld, without its URL. For a
 // source the user named, the result gives its URL and why its skills are
-// withheld. Listing never asks for a GitHub grant.
+// withheld. Listing never asks for a grant.
 func (s *Service) List(ctx context.Context, source string, refresh bool) (*Listing, error) {
 	res, err := s.skills.List(ctx, source, "", refresh)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
-	out := &Listing{Result: skills.Result{Repositories: make([]skills.Repository, 0, len(res.Repositories))}}
-	grant := s.lazyGrant()
-	for _, repo := range res.Repositories {
-		shown, entry := s.visible(ctx, repo, grant)
-		if entry != nil {
-			out.withhold(entry.grant)
-			continue
+	shown := make([]skills.Repository, len(res.Repositories))
+	hidden := make([]*withheldEntry, len(res.Repositories))
+	grants := s.callGrants()
+	var wg sync.WaitGroup
+	for i, repo := range res.Repositories {
+		wg.Go(func() { shown[i], hidden[i] = s.visible(ctx, repo, refresh, grants) })
+	}
+	wg.Wait()
+	out := &Listing{Result: skills.Result{Repositories: make([]skills.Repository, 0, len(shown))}, Withheld: withheldOf(hidden)}
+	for i, repo := range shown {
+		if hidden[i] == nil {
+			out.Repositories = append(out.Repositories, repo)
 		}
-		out.Repositories = append(out.Repositories, shown)
 	}
 	return out, nil
 }
 
 // visible is repo as the user may see it. A private repository, and one
 // whose read failed (its visibility may be unknown), is checked against the
-// user; refused, only its URL and why are left. For a repository the user
-// named, not a configured one, a missing and an unreadable repository get
-// the same answer: the listing does not tell which private repositories
+// user; refused, only its URL and why are left. A GitLab project the public
+// cannot read is listed here, with the user's own token. For a repository the
+// user named, not a configured one, a missing and an unreadable repository
+// get the same answer: the listing does not tell which private repositories
 // exist.
-func (s *Service) visible(ctx context.Context, repo skills.Repository, grant *lazyGrant) (skills.Repository, *withheldEntry) {
+func (s *Service) visible(ctx context.Context, repo skills.Repository, refresh bool, grants callGrants) (skills.Repository, *withheldEntry) {
 	if !repo.Private && repo.Error == "" {
 		return repo, nil
 	}
-	err := s.requireReadable(ctx, repo.RepoURL, grant)
-	if err == nil || (!repo.Private && !errors.Is(err, skills.ErrNotReadable) && !errors.Is(err, ErrNotFound)) {
+	// A stale listing was public when it was read.
+	private := repo.Private || (repo.Commit == "" && s.hidesUnknown(repo.RepoURL))
+	access, err := s.open(ctx, repo.RepoURL, grants)
+	if access != nil {
+		return access.List(ctx, skills.Source{URL: repo.RepoURL, Ref: repo.Ref, Path: repo.Path, ReadOnly: repo.ReadOnly}, refresh), nil
+	}
+	if err == nil || (!private && !errors.Is(err, skills.ErrNotReadable) && !errors.Is(err, ErrNotFound)) {
 		// Readable, or public with its own error to show.
+		if repo.Commit == "" && repo.Error == "" {
+			repo.Error = "the repository became public after this listing was read: list it again with refresh"
+		}
 		return repo, nil
 	}
 	configured := s.configured(repo.RepoURL)
-	if configured && repo.Private {
-		return skills.Repository{}, withheldFor(err)
+	if configured && private {
+		return skills.Repository{}, s.withheldFor(repo.RepoURL, err)
 	}
 	msg := err.Error()
 	if !configured {
 		msg = repo.RepoURL + " does not exist or you cannot read it"
+		if required, ok := errors.AsType[*ErrGrantRequired](err); ok && required.Host != skills.GitHub.Name {
+			// Said of every project the public cannot read, missing or not.
+			msg = fmt.Sprintf("%s does not exist or is not public; connect %s to see it if you can read it", repo.RepoURL, s.skills.Host(repo.RepoURL).DisplayName)
+		}
 	}
 	return skills.Repository{RepoURL: repo.RepoURL, Ref: repo.Ref, Path: repo.Path, ReadOnly: repo.ReadOnly, Private: repo.Private, Skills: []skills.Skill{}, Plugins: []skills.Plugin{}, Error: msg, FetchedAt: repo.FetchedAt}, nil
 }
@@ -262,9 +315,8 @@ func (e *ItemError) Unwrap() error { return e.Err }
 // Resolve pins every item for the user: a git item to the commit of its
 // ref (none given: the ref of the configured source holding its path, else
 // the default branch; a commit given stays), an OCI item to its digest. The
-// user must be able to read every git repository (requireReadable: GitHub
-// decides about a private one), and
-// every path must exist at its commit. The first refused item fails the
+// user must be able to read every git repository (open: its host decides
+// about a private one), and every path must exist at its commit. The first refused item fails the
 // whole request.
 func (s *Service) Resolve(ctx context.Context, req Request) (*Request, error) {
 	req.Skills = append([]Item(nil), req.Skills...)
@@ -281,7 +333,7 @@ func (s *Service) Resolve(ctx context.Context, req Request) (*Request, error) {
 			l.items[i] = cleaned
 		}
 	}
-	r := &resolution{svc: s, grant: s.lazyGrant(), heads: map[string]string{}, readable: map[string]error{}, paths: map[string]bool{}}
+	r := &resolution{svc: s, grants: s.callGrants(), heads: map[string]string{}, opened: map[string]openedRepo{}, paths: map[string]bool{}}
 	out := &Request{}
 	var err error
 	if out.Skills, err = r.pin(ctx, "skills", req.Skills); err != nil {
@@ -340,12 +392,19 @@ func validate(it Item, skill bool) (Item, error) {
 // looked up once, however many items share it. Its items are pinned one
 // after another.
 type resolution struct {
-	svc   *Service
-	grant *lazyGrant
+	svc    *Service
+	grants callGrants
 
-	heads    map[string]string
-	readable map[string]error
-	paths    map[string]bool
+	heads  map[string]string
+	opened map[string]openedRepo
+	paths  map[string]bool
+}
+
+// openedRepo is what pins one repository's items for the user, or why they
+// may not read it.
+type openedRepo struct {
+	pinner GitPinner
+	err    error
 }
 
 func (r *resolution) pin(ctx context.Context, list string, items []Item) ([]Item, error) {
@@ -376,13 +435,14 @@ func (r *resolution) item(ctx context.Context, it Item, plugin bool) (Item, erro
 		return out, nil
 	}
 	url := strings.TrimSpace(it.Git.URL)
-	if err := r.requireReadable(ctx, url); err != nil {
+	pinner, err := r.open(ctx, url)
+	if err != nil {
 		return Item{}, err
 	}
 	commit := it.Git.Commit
 	if commit != "" && strings.Trim(it.Path, "/") == "" {
 		// No path check touches a given commit: ask for it.
-		if err := r.svc.pinner.CommitExists(ctx, url, commit); err != nil {
+		if err := pinner.CommitExists(ctx, url, commit); err != nil {
 			return Item{}, classify(err)
 		}
 	}
@@ -391,17 +451,16 @@ func (r *resolution) item(ctx context.Context, it Item, plugin bool) (Item, erro
 		if ref == "" {
 			ref = r.svc.skills.SourceRef(url, it.Path)
 		}
-		var err error
-		if commit, err = r.head(ctx, url, ref); err != nil {
+		if commit, err = r.head(ctx, pinner, url, ref); err != nil {
 			return Item{}, err
 		}
 	}
-	if err := r.requirePath(ctx, url, commit, it.Path); err != nil {
+	if err := r.requirePath(ctx, pinner, url, commit, it.Path); err != nil {
 		return Item{}, err
 	}
 	out.Git = &Git{URL: url, Commit: commit}
 	if plugin {
-		claude, err := r.svc.pinner.ClaudeFormatPlugin(ctx, url, commit, it.Path)
+		claude, err := pinner.ClaudeFormatPlugin(ctx, url, commit, it.Path)
 		if err != nil {
 			return Item{}, classify(err)
 		}
@@ -413,25 +472,27 @@ func (r *resolution) item(ctx context.Context, it Item, plugin bool) (Item, erro
 	return out, nil
 }
 
-func (r *resolution) requireReadable(ctx context.Context, url string) error {
-	err, seen := r.readable[url]
+func (r *resolution) open(ctx context.Context, url string) (GitPinner, error) {
+	o, seen := r.opened[url]
 	if !seen {
-		err = r.svc.requireReadable(ctx, url, r.grant)
+		access, err := r.svc.open(ctx, url, r.grants)
 		if err != nil {
-			err = classify(err)
+			o.err = classify(err)
+		} else {
+			o.pinner = r.svc.gitPinner(access)
 		}
-		r.readable[url] = err
+		r.opened[url] = o
 	}
-	return err
+	return o.pinner, o.err
 }
 
-func (r *resolution) head(ctx context.Context, url, ref string) (string, error) {
+func (r *resolution) head(ctx context.Context, pinner GitPinner, url, ref string) (string, error) {
 	key := url + "@" + ref
 	head, ok := r.heads[key]
 	if ok {
 		return head, nil
 	}
-	head, err := r.svc.pinner.GitHead(ctx, url, ref)
+	head, err := pinner.GitHead(ctx, url, ref)
 	if err != nil {
 		return "", classify(err)
 	}
@@ -439,7 +500,7 @@ func (r *resolution) head(ctx context.Context, url, ref string) (string, error) 
 	return head, nil
 }
 
-func (r *resolution) requirePath(ctx context.Context, url, commit, path string) error {
+func (r *resolution) requirePath(ctx context.Context, pinner GitPinner, url, commit, path string) error {
 	path = strings.Trim(path, "/")
 	if path == "" {
 		return nil
@@ -448,7 +509,7 @@ func (r *resolution) requirePath(ctx context.Context, url, commit, path string) 
 	exists, ok := r.paths[key]
 	if !ok {
 		var err error
-		if exists, err = r.svc.pinner.PathExists(ctx, url, commit, path); err != nil {
+		if exists, err = pinner.PathExists(ctx, url, commit, path); err != nil {
 			return classify(err)
 		}
 		r.paths[key] = exists

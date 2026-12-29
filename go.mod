@@ -1,9 +1,10 @@
 module github.com/giantswarm/skill-manager
 
-go 1.26.0
+go 1.27.0
 
 require (
-	github.com/giantswarm/mcp-oauth v1.45.1
+	github.com/giantswarm/gitops-commit v0.25.6-0.20261229141430-4b3a77c66ab0
+	github.com/giantswarm/mcp-oauth v1.46.0-rc.1.0.20261229141653-58d94f6cb313
 	github.com/giantswarm/mcp-toolkit v0.31.5
 	github.com/giantswarm/mcp-toolkit/telemetry v0.3.1
 	github.com/go-jose/go-jose/v4 v4.1.9

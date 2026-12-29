@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -54,12 +55,6 @@ func canonicalRepoURL(owner, repo string) string {
 	return "https://github.com/" + owner + "/" + repo
 }
 
-// repoMeta is what the repository endpoint says about a repository.
-type repoMeta struct {
-	DefaultBranch string `json:"default_branch"`
-	Private       bool   `json:"private"`
-}
-
 // repository reads the repository's default branch and visibility.
 func (g *github) repository(ctx context.Context, owner, repo string) (repoMeta, error) {
 	var meta repoMeta
@@ -77,24 +72,6 @@ func (g *github) repository(ctx context.Context, owner, repo string) (repoMeta, 
 func (g *github) readableBy(ctx context.Context, owner, repo, userAccessToken string) error {
 	_, err := g.send(ctx, http.MethodGet, fmt.Sprintf("%s/repos/%s/%s", g.apiURL, owner, repo), "application/vnd.github+json", userAccessToken)
 	return err
-}
-
-// head resolves ref to the commit it points at right now: empty is the
-// default branch (read from meta, else from the repository), a branch or a
-// tag its head, a commit id itself, once GitHub confirms it exists. The one
-// place a ref becomes a commit.
-func (g *github) head(ctx context.Context, owner, repo, ref string, meta *repoMeta) (string, error) {
-	if ref == "" {
-		if meta == nil {
-			m, err := g.repository(ctx, owner, repo)
-			if err != nil {
-				return "", err
-			}
-			meta = &m
-		}
-		ref = meta.DefaultBranch
-	}
-	return g.headCommit(ctx, owner, repo, ref)
 }
 
 // headCommit resolves a ref (branch, tag or commit) to the commit it points
@@ -119,14 +96,68 @@ func (g *github) headCommit(ctx context.Context, owner, repo, ref string) (strin
 // the contents endpoint: no file body is transferred.
 func (g *github) exists(ctx context.Context, owner, repo, path, ref string) (bool, error) {
 	_, err := g.do(ctx, http.MethodHead, g.contentsURL(owner, repo, path, ref), "application/vnd.github.raw+json")
-	var api *apiError
 	switch {
 	case err == nil:
 		return true, nil
-	case errors.As(err, &api) && api.status == http.StatusNotFound:
+	case answered(err, http.StatusNotFound):
 		return false, nil
 	}
 	return false, err
+}
+
+// tree lists the files below dir at commit, recursively, with
+// repository-relative paths. Without a dir it is the whole tree; with one,
+// the directories down to it are read one level each and only dir
+// recursively, so a large repository's other directories are not listed.
+func (g *github) tree(ctx context.Context, owner, repo, commit, dir string) (gitTree, error) {
+	base := g.apiURL + "/repos/" + owner + "/" + repo + "/git/trees/"
+	sha := commit
+	if dir != "" {
+		for _, seg := range strings.Split(dir, "/") {
+			var level gitTree
+			if err := g.getJSON(ctx, base+sha, &level); err != nil {
+				return gitTree{}, err
+			}
+			next := ""
+			for _, entry := range level.Tree {
+				if entry.Type == "tree" && entry.Path == seg {
+					next = entry.SHA
+				}
+			}
+			if next == "" {
+				return gitTree{}, missingDir(dir, commit)
+			}
+			sha = next
+		}
+	}
+	var out gitTree
+	if err := g.getJSON(ctx, base+sha+"?recursive=1", &out); err != nil {
+		return gitTree{}, err
+	}
+	if dir != "" {
+		for i := range out.Tree {
+			out.Tree[i].Path = dir + "/" + out.Tree[i].Path
+		}
+	}
+	return out, nil
+}
+
+func missingDir(dir, commit string) error {
+	return fmt.Errorf("path %q does not exist at commit %s: %w", dir, commit, ErrNotFound)
+}
+
+// size is never asked: GitHub's trees carry the sizes.
+func (g *github) size(context.Context, string, string, string, string) (int64, error) {
+	return 0, errors.New("GitHub's trees carry the sizes")
+}
+
+// missing tells a repository that may be private, which without a token
+// cannot be told from a missing one, from an unknown one.
+func (g *github) missing(ctx context.Context) string {
+	if token, _ := g.tokens.Token(ctx); token == "" {
+		return "GitHub answered 404 without a token — the repository is private or does not exist; a private skill repository needs the skills GitHub App installed on it (or a GITHUB_TOKEN that can read it)"
+	}
+	return "GitHub answered 404 — the repository does not exist, the ref is unknown, or the skills GitHub App is not installed on it"
 }
 
 func (g *github) contentsURL(owner, repo, path, ref string) string {
@@ -159,18 +190,29 @@ func (g *github) raw(ctx context.Context, owner, repo, path, ref string) (string
 	return string(body), err
 }
 
-// apiError is a non-200 answer of the GitHub API, kept so callers can tell a
+// apiError is a non-200 answer of a host's API, kept so callers can tell a
 // missing or private repository (404) from other failures.
 type apiError struct {
+	// host names the host to people: GitHub, or a GitLab instance.
+	host   string
 	status int
 	target string
 	body   string
-	// rateLimited is a GitHub rate limit, not the caller's access.
+	// rateLimited is a rate limit, not the caller's access.
 	rateLimited bool
 }
 
 func (e *apiError) Error() string {
-	return fmt.Sprintf("GitHub API %s returned %d: %s", e.target, e.status, e.body)
+	if e.body == "" {
+		return fmt.Sprintf("%s API %s returned %d", e.host, e.target, e.status)
+	}
+	return fmt.Sprintf("%s API %s returned %d: %s", e.host, e.target, e.status, e.body)
+}
+
+// answered reports whether err is a host's answer with one of statuses.
+func answered(err error, statuses ...int) bool {
+	api, ok := errors.AsType[*apiError](err)
+	return ok && slices.Contains(statuses, api.status)
 }
 
 func (g *github) get(ctx context.Context, target, accept string) ([]byte, error) {
@@ -207,7 +249,7 @@ func (g *github) send(ctx context.Context, method, target, accept, token string)
 	}
 	if resp.StatusCode != http.StatusOK {
 		message := strings.TrimSpace(firstLine(string(body)))
-		return nil, &apiError{status: resp.StatusCode, target: target, body: message, rateLimited: rateLimited(resp, message)}
+		return nil, &apiError{host: "GitHub", status: resp.StatusCode, target: target, body: message, rateLimited: rateLimited(resp, message)}
 	}
 	return body, nil
 }

@@ -30,7 +30,7 @@ Returns name, description, tags, instructions (the body below the frontmatter) a
       "type": "string"
     },
     "url": {
-      "description": "https://github.com/<owner>/<repo>, a configured source",
+      "description": "Repository URL of a configured source",
       "type": "string"
     }
   },
@@ -66,7 +66,7 @@ Returns path, size, sha, binary, truncated, and content for a text file of at mo
       "type": "string"
     },
     "url": {
-      "description": "https://github.com/<owner>/<repo>, a configured source",
+      "description": "Repository URL of a configured source",
       "type": "string"
     }
   },
@@ -111,7 +111,7 @@ Per repository: the ref read, the commit it resolved to, the path scanned, readO
       "type": "boolean"
     },
     "source": {
-      "description": "Only this repository, any https://github.com/<owner>/<repo>; a configured one keeps its ref and path. Default: every source",
+      "description": "Only this repository, on github.com or a configured GitLab; a configured source keeps its ref and path. Default: every source",
       "type": "string"
     }
   },
@@ -153,7 +153,7 @@ Returns the items with git.commit set and git.ref dropped, or oci.ref by digest;
                 "type": "string"
               },
               "url": {
-                "description": "https://github.com/<owner>/<repo>",
+                "description": "https://github.com/<owner>/<repo>, or a project of a configured GitLab: https://<host>/<group>/<project>",
                 "type": "string"
               }
             },
@@ -215,7 +215,7 @@ Returns the items with git.commit set and git.ref dropped, or oci.ref by digest;
                 "type": "string"
               },
               "url": {
-                "description": "https://github.com/<owner>/<repo>",
+                "description": "https://github.com/<owner>/<repo>, or a project of a configured GitLab: https://<host>/<group>/<project>",
                 "type": "string"
               }
             },
