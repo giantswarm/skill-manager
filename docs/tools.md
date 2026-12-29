@@ -106,6 +106,10 @@ Per repository: the ref read, the commit it resolved to, the path scanned, readO
 ```json
 {
   "properties": {
+    "connect": {
+      "description": "Ask you for the missing grant grantRequired names, then list what it shows, instead of leaving it out",
+      "type": "boolean"
+    },
     "refresh": {
       "description": "Re-read a listing older than 10 seconds instead of serving it from the cache",
       "type": "boolean"

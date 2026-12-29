@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -94,6 +95,62 @@ func TestEachHostAsksForItsOwnConnectURL(t *testing.T) {
 	raw, err := json.Marshal(done["structuredContent"])
 	require.NoError(t, err)
 	require.Contains(t, string(raw), commit)
+}
+
+// A listing asks for the missing grant only when told to, and lists what the
+// grant shows once it is given.
+func TestListingConnectsWhenAsked(t *testing.T) {
+	const commit = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+	const project = "platform/ai/agents/skills"
+	server := gitlabtest.New(t, map[string]*gitlabtest.Project{project: {Visibility: gitlabtest.Private,
+		Refs: map[string]string{"main": commit}, Commits: map[string]map[string]string{commit: {"triage/SKILL.md": "---\nname: triage\n---\n"}}}})
+	instance, err := skills.NewGitLab(skills.GitLabConfig{Name: "corp", URL: server.URL(), HTTPClient: server.Client()})
+	require.NoError(t, err)
+	instances := []*skills.GitLab{instance}
+	elicitor := newElicitor(t)
+	for name, arguments := range map[string]map[string]any{
+		"every source":      {},
+		"a named project":   {"source": server.URL() + "/" + project},
+		"a missing project": {"source": server.URL() + "/" + project + "-none"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gitlab := &hostGrant{host: "corp", connectURL: gitLabConnectURL}
+			svc := catalog.New(skills.New(skills.Config{Repositories: []skills.Source{{URL: server.URL() + "/" + project}}, GitLab: instances}, nil), skills.NewResolver("http://github.invalid", nil, nil, nil).WithGitLab(instances))
+			svc.WithGrant(instance.Host(), gitlab.grant())
+			call := func(meta map[string]any, connect bool) (map[string]any, string) {
+				msg := privateResolve(meta)
+				params := msg["params"].(map[string]any)
+				params["name"] = ToolListSkills
+				params["arguments"] = map[string]any{"connect": connect}
+				if source, ok := arguments["source"]; ok {
+					params["arguments"].(map[string]any)["source"] = source
+				}
+				answer := send(t, svc, elicitor, msg)
+				require.Nil(t, answer["error"], answer)
+				result := answer["result"].(map[string]any)
+				raw, err := json.Marshal(result)
+				require.NoError(t, err)
+				return result, string(raw)
+			}
+			unasked, raw := call(modernMeta(true), false)
+			require.Nil(t, unasked["inputRequests"])
+			require.Contains(t, raw, `"grantRequired":{"app":"corp"}`)
+			require.NotContains(t, raw, gitLabConnectURL, "only an elicitation carries the URL")
+
+			asked, _ := call(modernMeta(true), true)
+			request := asked["inputRequests"].(map[string]any)["corp-connect"].(map[string]any)["params"].(map[string]any)
+			require.Equal(t, gitLabConnectURL, request["url"])
+
+			gitlab.token = gitlabtest.Alice
+			meta := modernMeta(true)
+			meta["inputResponses"] = map[string]any{"corp-connect": map[string]any{"action": "accept"}}
+			meta["requestState"] = asked["requestState"]
+			done, raw := call(meta, true)
+			require.Nil(t, done["inputRequests"])
+			require.NotContains(t, raw, "grantRequired")
+			require.Equal(t, name != "a missing project", strings.Contains(raw, commit), raw)
+		})
+	}
 }
 
 // twoHosts pins github.com with the fake and GitLab with the resolver.

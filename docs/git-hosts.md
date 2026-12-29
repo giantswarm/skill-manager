@@ -47,6 +47,7 @@ Without `gitlab.oauth.client` only the host's public projects can be read.
 - GitLab is asked on every call whether the person can read the repository. What was read at a commit is reused only after that.
 - For a person who cannot read it, a project that exists and one that does not get the same answer, also when the project is a configured source and the person names it.
 - A listing of every source leaves out the ones the person cannot read and counts them in `withheld`.
+- A listing never asks for a missing authorization by itself: it names the instance in `grantRequired`. `list_skills` with `connect: true` asks for it, with the sign-in link of a pinning call, and then lists what it shows.
 - While GitLab does not answer, nobody can tell whether a source is public, so it is withheld as well.
 - A token is sent only to the host it was granted for, never along a redirect. A project that moved needs its new URL.
 

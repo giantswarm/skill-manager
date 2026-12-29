@@ -181,6 +181,21 @@ func (l *lazyGrant) atHost(err error) error {
 	return &named
 }
 
+// RequireGrant is the missing grant of app (GrantHint.App) as an error, for a
+// caller that asks the user for what a listing withheld; nil when they have
+// granted it.
+func (s *Service) RequireGrant(ctx context.Context, app string) error {
+	for _, grant := range s.callGrants() {
+		if grant.App != app {
+			continue
+		}
+		if _, err := grant.get(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // open decides whether the user may read repoURL. A public repository is
 // readable without asking anyone. For a private one, with a grant configured
 // at its host, the host decides as the user: their access token is fetched

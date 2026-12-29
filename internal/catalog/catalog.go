@@ -211,7 +211,7 @@ func (s *Service) List(ctx context.Context, source string, refresh bool) (*Listi
 		}
 	}
 	if named && len(out.Repositories) == 0 {
-		return s.refusedSource(source, out.GrantRequired != nil), nil
+		return s.refusedSource(source, out.GrantRequired), nil
 	}
 	return out, nil
 }
@@ -220,14 +220,14 @@ func (s *Service) List(ctx context.Context, source string, refresh bool) (*Listi
 // It is made of what they named alone: the number of configured sources, their
 // refs, paths and spelling, or when they were read would tell that the project
 // is configured, and so that it exists.
-func (s *Service) refusedSource(source string, connect bool) *Listing {
+func (s *Service) refusedSource(source string, grant *GrantHint) *Listing {
 	msg := source + " does not exist or you cannot read it"
-	if connect {
+	if grant != nil {
 		msg = fmt.Sprintf("%s does not exist or is not public; connect %s to see it if you can read it", source, s.skills.Host(source).DisplayName)
 	}
 	return &Listing{Result: skills.Result{Repositories: []skills.Repository{{
 		RepoURL: source, Private: true, Skills: []skills.Skill{}, Plugins: []skills.Plugin{}, Error: msg,
-	}}}}
+	}}}, Withheld: Withheld{GrantRequired: grant}}
 }
 
 // visible is repo as the user may see it. A private repository, and one

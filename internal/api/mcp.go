@@ -132,8 +132,12 @@ func NewMCPServer(svc *catalog.Service, version string, elicitor *URLElicitor) *
 		readOnly(),
 		mcp.WithString("source", mcp.Description("Only this repository, on github.com or a configured GitLab; a configured source keeps its ref and path. Default: every source")),
 		mcp.WithBoolean("refresh", mcp.Description("Re-read a listing older than 10 seconds instead of serving it from the cache")),
+		mcp.WithBoolean("connect", mcp.Description("Ask you for the missing grant grantRequired names, then list what it shows, instead of leaving it out")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		res, err := svc.List(ctx, req.GetString("source", ""), req.GetBool("refresh", false))
+		if err == nil && res.GrantRequired != nil && req.GetBool("connect", false) {
+			err = svc.RequireGrant(ctx, res.GrantRequired.App)
+		}
 		if err != nil {
 			return skillToolFailure(ctx, elicitor, err)
 		}
