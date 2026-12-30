@@ -5,7 +5,7 @@ go 1.27.0
 require (
 	github.com/giantswarm/gitops-commit v0.26.0-rc.1
 	github.com/giantswarm/mcp-oauth v1.46.0-rc.2
-	github.com/giantswarm/mcp-toolkit v0.31.5
+	github.com/giantswarm/mcp-toolkit v0.31.6
 	github.com/giantswarm/mcp-toolkit/telemetry v0.3.1
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/golang-jwt/jwt/v5 v5.4.0
